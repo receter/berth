@@ -7,8 +7,13 @@
 #
 #   sudo BERTH_BINARY=./berth-linux-amd64 bash install.sh
 #
+# Arguments are passed on to "berth setup", for example an address for Let's
+# Encrypt (with curl, write "sudo bash -s -- --email you@example.com"):
+#
+#   sudo bash install.sh --email you@example.com
+#
 # Running it again updates Berth. Config, projects and running apps are left
-# alone. The script never changes SSH, firewall rules or nginx sites.
+# alone. The script never changes SSH, firewall rules or existing nginx sites.
 set -euo pipefail
 
 REPO="receter/berth"
@@ -33,8 +38,8 @@ main() {
 
   # 2. Install what is missing. Docker comes from Ubuntu's own packages, so
   # no extra package source is added. A Docker that is already installed is
-  # left as it is. nginx, Certbot and WireGuard join this list with the
-  # features that need them.
+  # left as it is, and so is an nginx with its sites. WireGuard joins this
+  # list with the feature that needs it.
   packages=()
   if ! command -v docker >/dev/null; then
     packages+=(docker.io docker-compose-v2 docker-buildx)
@@ -44,6 +49,8 @@ main() {
     docker buildx version >/dev/null 2>&1 ||
       fail "Docker is installed without the Buildx plugin; install it, then run this again"
   fi
+  command -v nginx >/dev/null || packages+=(nginx)
+  command -v certbot >/dev/null || packages+=(certbot)
   command -v git >/dev/null || packages+=(git)
   command -v ssh-keygen >/dev/null || packages+=(openssh-client)
   command -v curl >/dev/null || packages+=(curl ca-certificates)
@@ -90,7 +97,7 @@ main() {
   fi
   install -m 755 "$tmp/berth" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
-  if "$BIN" setup; then
+  if "$BIN" setup "$@"; then
     rm -f "$previous"
     return
   fi

@@ -11,6 +11,20 @@ import (
 	"github.com/receter/berth/internal/api"
 )
 
+func cmdDomain(args []string) error {
+	if len(args) != 2 || args[0] != "add" {
+		return usageError("berth domain add <domain>\n  for example: berth domain add example.com")
+	}
+	r, err := call[api.DomainResponse](api.Domain, api.DomainRequest{Domain: args[1]})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Registered %s: its wildcard record points to this server.\n", r.Domain)
+	fmt.Printf("Projects can now use %s and names one level below it, such as app.%s.\n", r.Domain, r.Domain)
+	fmt.Printf("The bare domain %s needs a DNS record of its own.\n", r.Domain)
+	return nil
+}
+
 func cmdCreate(args []string) error {
 	if len(args) != 3 {
 		return usageError("berth create <name> <repo> <hostname>\n  for example: berth create troopers git@github.com:you/troopers.git troopers.example.com")
@@ -19,13 +33,10 @@ func cmdCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Created project %s on port %d.\n\n", r.Name, r.Port)
+	fmt.Printf("Created project %s for https://%s/, on local port %d.\n\n", r.Name, r.Hostname, r.Port)
 	fmt.Printf("Add its deploy key to the repo. Read-only is the default. On your dev machine:\n\n")
 	fmt.Printf("  echo '%s' | gh repo deploy-key add - --repo %s --title berth-%s\n\n", r.PublicKey, r.RepoSlug, r.Name)
 	fmt.Printf("Then deploy it here:\n\n  sudo berth deploy %s\n", r.Name)
-	for _, note := range r.Notes {
-		fmt.Printf("\nNote: %s\n", note)
-	}
 	return nil
 }
 
@@ -105,6 +116,7 @@ var steps = []struct{ name, text string }{
 	{api.StepBuild, "Building images"},
 	{api.StepStart, "Starting containers"},
 	{api.StepHealth, "Waiting for the app to answer"},
+	{api.StepSite, "Setting up the site"},
 	{api.StepCleanup, "Cleaning up old images"},
 }
 
@@ -125,7 +137,7 @@ func cmdDeploy(args []string) error {
 		}
 		d := st.Deploy
 		if d.Status == api.DeploySucceeded {
-			fmt.Printf("\nDeployed %s. The app answers on http://127.0.0.1:%d/\n", short(d.Commit), st.Port)
+			fmt.Printf("\nDeployed %s. Live at https://%s/\n", short(d.Commit), st.Hostname)
 			return nil
 		}
 		// In a terminal, ask for missing values and carry on.
@@ -216,9 +228,14 @@ func cmdStatus(args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "Project\t%s\n", st.Name)
 	fmt.Fprintf(w, "Repo\t%s\n", st.Repo)
-	fmt.Fprintf(w, "Hostname\t%s (not served until stage 2)\n", st.Hostname)
+	site := "not set up yet; that happens at the first successful deploy"
+	if st.SiteLive {
+		site = "live"
+	}
+	fmt.Fprintf(w, "Address\thttps://%s/\n", st.Hostname)
+	fmt.Fprintf(w, "Site\t%s\n", site)
 	fmt.Fprintf(w, "Local address\thttp://127.0.0.1:%d/\n", st.Port)
-	fmt.Fprintf(w, "Health\t%s\n", st.Health)
+	fmt.Fprintf(w, "App health\t%s\n", st.Health)
 	if st.LiveCommit != "" {
 		fmt.Fprintf(w, "Running commit\t%s\n", short(st.LiveCommit))
 	}
@@ -271,20 +288,28 @@ func cmdList(args []string) error {
 	if err != nil {
 		return err
 	}
+	domains := "none yet; add one with \"berth domain add <domain>\""
+	if len(r.Domains) > 0 {
+		domains = strings.Join(r.Domains, ", ")
+	}
 	if len(r.Projects) == 0 {
-		fmt.Println("No projects yet. Add one with \"berth create\".")
+		fmt.Printf("No projects yet. Add one with \"berth create\".\n\nRegistered domains: %s\n", domains)
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tHOSTNAME\tLOCAL ADDRESS\tCOMMIT\tHEALTH")
+	fmt.Fprintln(w, "NAME\tADDRESS\tLOCAL PORT\tCOMMIT\tAPP HEALTH")
 	for _, p := range r.Projects {
 		commit := short(p.LiveCommit)
 		if commit == "" {
 			commit = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\thttp://127.0.0.1:%d/\t%s\t%s\n", p.Name, p.Hostname, p.Port, commit, p.Health)
+		fmt.Fprintf(w, "%s\thttps://%s/\t%d\t%s\t%s\n", p.Name, p.Hostname, p.Port, commit, p.Health)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("\nRegistered domains: %s\n", domains)
+	return nil
 }
 
 func cmdRemove(args []string) error {
@@ -306,7 +331,7 @@ func cmdRemove(args []string) error {
 	}
 	name := names[0]
 	if !yes {
-		fmt.Printf("This stops %s and deletes its checkout, .env and deploy key.\nDocker volumes, and the data in them, are kept.\nType the project name to confirm: ", sanitize(name))
+		fmt.Printf("This stops %s and deletes its site, certificate, checkout, .env and deploy key.\nDocker volumes, and the data in them, are kept.\nType the project name to confirm: ", sanitize(name))
 		line, _ := stdin.ReadString('\n')
 		if strings.TrimSpace(line) != name {
 			return errors.New("not confirmed; nothing was removed")

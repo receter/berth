@@ -124,6 +124,7 @@ func (w *Worker) routes() http.Handler {
 	route(mux, w, api.Deploy, true, w.deploy)
 	route(mux, w, api.Logs, true, w.logs)
 	route(mux, w, api.Remove, true, w.remove)
+	route(mux, w, api.Domain, true, w.domain)
 	// Status and list only read, and status is polled during a deploy, so
 	// they stay out of the audit log.
 	route(mux, w, api.Status, false, w.status)
@@ -169,6 +170,11 @@ func writeJSON(rw http.ResponseWriter, status int, v any) {
 func describe(req any) (project, detail string) {
 	name := ""
 	switch r := req.(type) {
+	case api.DomainRequest:
+		if d, err := ids.ParseHostname(r.Domain); err == nil {
+			return "-", d.String()
+		}
+		return "-", "(invalid)"
 	case api.NameRequest:
 		name = r.Name
 	case api.CreateRequest:

@@ -11,4 +11,4 @@ import (
 
 func runWorker() error { return worker.Run() }
 
-func runSetup(version string) error { return setup.Run(os.Stdout, version) }
+func runSetup(version string, args []string) error { return setup.Run(os.Stdout, version, args) }

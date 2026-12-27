@@ -13,14 +13,15 @@ import (
 const usage = `Berth deploys trusted Docker Compose projects from GitHub to this server.
 
 On the server (run with sudo):
+  berth domain add <domain>               Register a domain whose wildcard record points here
   berth create <name> <repo> <hostname>   Add a project; prints its deploy key
   berth env <name> [...]                  Show or set .env values (see below)
   berth deploy <name>                     Deploy or redeploy the main branch
   berth status <name>                     Last deploy, health and .env names
   berth logs <name>                       Last 200 lines of app output
-  berth list                              All projects
-  berth remove <name>                     Stop and remove a project; keeps volumes
-  berth setup                             Set up or repair Berth itself
+  berth list                              All projects and registered domains
+  berth remove <name>                     Stop and remove a project and its site; keeps volumes
+  berth setup [--email <address>]         Set up or repair Berth itself
 
 Anywhere:
   berth check [dir]                       Check a repo against the repo rules
@@ -53,6 +54,8 @@ func Main(args []string, version string) int {
 		fmt.Println("berth", version)
 	case "check":
 		err = cmdCheck(args)
+	case "domain":
+		err = cmdDomain(args)
 	case "create":
 		err = cmdCreate(args)
 	case "env":
@@ -68,7 +71,7 @@ func Main(args []string, version string) int {
 	case "remove":
 		err = cmdRemove(args)
 	case "setup":
-		err = runSetup(version)
+		err = runSetup(version, args)
 	case "worker":
 		err = runWorker()
 	default:

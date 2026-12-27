@@ -55,6 +55,9 @@ func TestRequestsAreValidatedInTheWorker(t *testing.T) {
 		{api.Create, `{"name": "demo", "repo": "git@github.com:o/r.git", "hostname": "*.example.com"}`, "invalid hostname"},
 		{api.Create, `{"name": "demo", "repo": "git@github.com:o/r.git", "hostname": "a.example.com", "extra": 1}`, "invalid request"},
 		{api.Create, `not json`, "invalid request"},
+		{api.Create, `{"name": "demo", "repo": "git@github.com:o/r.git", "hostname": "a.example.com"}`, "is not a registered domain"},
+		{api.Domain, `{"domain": "not a domain"}`, "invalid domain"},
+		{api.Domain, `{"domain": "berth-test.invalid"}`, "does not lead to this server"},
 		{api.Deploy, `{"name": "../etc"}`, "invalid project name"},
 		{api.Deploy, `{"name": "demo"}`, `no project named "demo"`},
 		{api.Status, `{"name": "demo"}`, `no project named "demo"`},
@@ -74,7 +77,7 @@ func TestRequestsAreValidatedInTheWorker(t *testing.T) {
 }
 
 func TestOnlyKnownActionsExist(t *testing.T) {
-	for _, action := range []string{"shell", "exec", "domain", ""} {
+	for _, action := range []string{"shell", "exec", "nginx", ""} {
 		if status, _ := post(t, action, `{}`); status != http.StatusNotFound {
 			t.Errorf("action %q answered %d, want 404", action, status)
 		}

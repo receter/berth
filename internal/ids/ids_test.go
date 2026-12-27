@@ -87,3 +87,27 @@ func TestParseRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestHostnameUnder(t *testing.T) {
+	h := func(s string) Hostname {
+		v, err := ParseHostname(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	domain := h("spacequests.io")
+	for _, s := range []string{"spacequests.io", "troopers.spacequests.io", "a-b.spacequests.io"} {
+		if !h(s).Under(domain) {
+			t.Errorf("%s should be under %s", s, domain)
+		}
+	}
+	for _, s := range []string{"a.b.spacequests.io", "spacequests.com", "evilspacequests.io", "spacequests.io.evil.com", "io.spacequests.io.x"} {
+		if h(s).Under(domain) {
+			t.Errorf("%s should not be under %s", s, domain)
+		}
+	}
+	if !h("app.apps.example.com").Under(h("apps.example.com")) || h("example.com").Under(h("apps.example.com")) {
+		t.Error("a registered subdomain is matched wrongly")
+	}
+}

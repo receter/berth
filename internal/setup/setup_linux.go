@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/receter/berth/internal/config"
+	"github.com/receter/berth/internal/nginx"
 )
 
 const (
@@ -42,10 +43,18 @@ WantedBy=multi-user.target
 // Run sets Berth up, or repairs and restarts it. It is safe to run again:
 // the config file, projects and running apps are left alone.
 //
-// Stage 1 sets up the worker only. The Let's Encrypt email and first domain
-// (stage 2) and WireGuard, the berth user and the MCP service (stage 4) are
-// added with the features that need them.
-func Run(out io.Writer, version string) error {
+// It asks no questions, so it also works when the installer is piped into a
+// shell. The Let's Encrypt address is optional and given with --email;
+// domains are added afterwards with "berth domain add". WireGuard, the berth
+// user and the MCP service arrive in stage 4.
+func Run(out io.Writer, version string, args []string) error {
+	email := ""
+	switch {
+	case len(args) == 2 && args[0] == "--email":
+		email = args[1]
+	case len(args) != 0:
+		return errors.New("usage: berth setup [--email <address for Let's Encrypt>]")
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("setup needs root: run it with sudo")
 	}
@@ -53,7 +62,7 @@ func Run(out io.Writer, version string) error {
 		return fmt.Errorf("berth must be installed as %s before setup; install.sh does that", config.Binary)
 	}
 	var missing []string
-	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "userdel", "systemctl"} {
+	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "userdel", "systemctl", "nginx", "certbot"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			missing = append(missing, tool)
 		}
@@ -65,7 +74,7 @@ func Run(out io.Writer, version string) error {
 		return errors.New("the Docker Compose plugin is missing (\"docker compose version\" fails). install.sh installs it")
 	}
 
-	for _, dir := range []string{filepath.Dir(config.Path), config.StateDir} {
+	for _, dir := range []string{filepath.Dir(config.Path), config.StateDir, nginx.AcmeDir} {
 		if err := makeDir(dir); err != nil {
 			return err
 		}
@@ -73,6 +82,11 @@ func Run(out io.Writer, version string) error {
 	if _, err := os.Stat(config.Path); errors.Is(err, fs.ErrNotExist) {
 		if err := writeFile(config.Path, config.Default); err != nil {
 			return err
+		}
+	}
+	if email != "" {
+		if err := config.Set(config.Path, "letsencrypt_email", email); err != nil {
+			return fmt.Errorf("--email: %w", err)
 		}
 	}
 	cfg, err := config.Load(config.Path)
@@ -88,6 +102,10 @@ func Run(out io.Writer, version string) error {
 	if err := writeFile(unitPath, unit); err != nil {
 		return err
 	}
+	nginxNote, err := setupNginx()
+	if err != nil {
+		return err
+	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--quiet", unitName}, {"restart", unitName}} {
 		if err := command("systemctl", args...); err != nil {
 			return err
@@ -97,17 +115,66 @@ func Run(out io.Writer, version string) error {
 		return err
 	}
 
+	contact := cfg.LetsEncryptEmail
+	if contact == "" {
+		contact = "none (set one with \"berth setup --email <address>\")"
+	}
 	fmt.Fprintf(out, `Berth %s is set up and the worker is running.
 
-  Service   %s
-  Config    %s
-  Projects  %s
+  Service              %s
+  Config               %s
+  Projects             %s
+  Let's Encrypt email  %s
+%s
+Create a DNS record for *.<domain> that points to this server, then:
 
-Add a project with:
-
-  sudo berth create <name> git@github.com:<owner>/<repo>.git <hostname>
-`, version, unitName, config.Path, cfg.ProjectsDir)
+  sudo berth domain add <domain>
+  sudo berth create <name> git@github.com:<owner>/<repo>.git <name>.<domain>
+`, version, unitName, config.Path, cfg.ProjectsDir, contact, nginxNote)
 	return nil
+}
+
+const (
+	renewalHookPath = "/etc/letsencrypt/renewal-hooks/deploy/berth-reload-nginx"
+	renewalHook     = `#!/bin/sh
+# Written by "berth setup". Certbot runs this after renewing a certificate,
+# so that nginx starts using it.
+systemctl reload nginx
+`
+)
+
+// setupNginx makes nginx drop requests for names without a project and
+// reload after certificate renewals. It leaves existing sites alone; if one
+// of them is already the default for port 80, the returned note says what
+// that means and how to change it.
+func setupNginx() (note string, err error) {
+	if err := command("systemctl", "enable", "--quiet", "--now", "nginx"); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if out, err := nginx.Install(ctx, nginx.DefaultPath, nginx.Default(true)); err != nil {
+		if !strings.Contains(out, "duplicate default server") {
+			return "", fmt.Errorf("%w: %s", err, out)
+		}
+		if out, err := nginx.Install(ctx, nginx.DefaultPath, nginx.Default(false)); err != nil {
+			return "", fmt.Errorf("%w: %s", err, out)
+		}
+		note = `
+Note: another nginx site is the default for port 80, so plain HTTP requests
+for unknown names get that site instead of being dropped. On a new server
+this is Ubuntu's welcome page. To drop them, remove it and run setup again:
+
+  sudo rm /etc/nginx/sites-enabled/default && sudo berth setup
+`
+	}
+	if err := os.MkdirAll(filepath.Dir(renewalHookPath), 0o755); err != nil {
+		return "", err
+	}
+	if err := writeFile(renewalHookPath, renewalHook); err != nil {
+		return "", err
+	}
+	return note, os.Chmod(renewalHookPath, 0o755)
 }
 
 // command runs a fixed system command and puts its output into the error.

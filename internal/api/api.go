@@ -13,6 +13,7 @@ const (
 	Logs   = "logs"
 	List   = "list"
 	Remove = "remove"
+	Domain = "domain" // server command line only; never offered over MCP
 )
 
 // Deploy steps, in order.
@@ -22,6 +23,7 @@ const (
 	StepBuild   = "build"
 	StepStart   = "start"
 	StepHealth  = "health"
+	StepSite    = "site"
 	StepCleanup = "cleanup"
 )
 
@@ -49,6 +51,15 @@ type NameRequest struct {
 	Name string `json:"name"`
 }
 
+type DomainRequest struct {
+	Domain string `json:"domain"`
+}
+
+type DomainResponse struct {
+	Domain  string   `json:"domain"`
+	Domains []string `json:"domains"` // all registered domains
+}
+
 type CreateRequest struct {
 	Name     string `json:"name"`
 	Repo     string `json:"repo"`
@@ -56,13 +67,12 @@ type CreateRequest struct {
 }
 
 type CreateResponse struct {
-	Name      string   `json:"name"`
-	Repo      string   `json:"repo"`
-	RepoSlug  string   `json:"repo_slug"`
-	Hostname  string   `json:"hostname"`
-	Port      int      `json:"port"`
-	PublicKey string   `json:"public_key"`
-	Notes     []string `json:"notes,omitempty"`
+	Name      string `json:"name"`
+	Repo      string `json:"repo"`
+	RepoSlug  string `json:"repo_slug"`
+	Hostname  string `json:"hostname"`
+	Port      int    `json:"port"`
+	PublicKey string `json:"public_key"`
 }
 
 type EnvRequest struct {
@@ -101,7 +111,8 @@ type StatusResponse struct {
 	Port       int         `json:"port"`
 	PublicKey  string      `json:"public_key"`
 	LiveCommit string      `json:"live_commit,omitempty"`
-	Health     string      `json:"health"`
+	Health     string      `json:"health"`    // of the app on its local port
+	SiteLive   bool        `json:"site_live"` // nginx serves the hostname over HTTPS
 	Deploy     *DeployInfo `json:"deploy,omitempty"`
 	EnvSet     []string    `json:"env_set"`
 	EnvMissing []string    `json:"env_missing"`
@@ -123,4 +134,5 @@ type ProjectSummary struct {
 
 type ListResponse struct {
 	Projects []ProjectSummary `json:"projects"`
+	Domains  []string         `json:"domains"`
 }

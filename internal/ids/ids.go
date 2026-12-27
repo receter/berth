@@ -56,6 +56,16 @@ func ParseHostname(s string) (Hostname, error) {
 
 func (h Hostname) String() string { return h.s }
 
+// Under reports whether h is the domain itself or exactly one level below
+// it, which is what one wildcard DNS record covers.
+func (h Hostname) Under(domain Hostname) bool {
+	if h.s == domain.s {
+		return true
+	}
+	sub, ok := strings.CutSuffix(h.s, "."+domain.s)
+	return ok && sub != "" && !strings.Contains(sub, ".")
+}
+
 // Repo is an SSH address on GitHub, such as "git@github.com:owner/repo.git".
 type Repo struct{ s, slug string }
 

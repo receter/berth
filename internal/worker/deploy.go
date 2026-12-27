@@ -189,7 +189,12 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 		return nil, err
 	}
 
-	// 6. Setting up the site (nginx and the certificate) arrives in stage 2.
+	// 6. Set up the site. On later deploys this only rewrites the nginx
+	// config if Berth's template or the project's port has changed.
+	d.step(api.StepSite)
+	if err := d.setupSite(ctx); err != nil {
+		return nil, err
+	}
 
 	// 7. Clean up dangling images and build cache older than 7 days. A
 	// failure here does not fail the deploy.

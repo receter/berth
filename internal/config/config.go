@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -31,6 +32,38 @@ projects_dir = "/srv/berth"
 
 type Config struct {
 	ProjectsDir string
+	// LetsEncryptEmail is optional. Let's Encrypt uses it to reach the
+	// account's owner; without it, certificates are requested with no
+	// contact address.
+	LetsEncryptEmail string
+}
+
+var emailRE = regexp.MustCompile(`^[A-Za-z0-9][^@\s"\\]*@[A-Za-z0-9][^@\s"\\]*\.[A-Za-z]{2,}$`)
+
+// Set changes one setting in the config file and keeps the rest of the
+// file, comments included. The result must still parse.
+func Set(path, key, value string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if k, _, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == key {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, fmt.Sprintf("%s = %q", key, value))
+	content := strings.TrimLeft(strings.Join(lines, "\n"), "\n") + "\n"
+	if _, err := Parse([]byte(content)); err != nil {
+		return err
+	}
+	tmp := path + ".berth-tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // Load reads the config file. A missing file means the defaults.
@@ -68,6 +101,11 @@ func Parse(data []byte) (Config, error) {
 				return Config{}, fmt.Errorf("config line %d: projects_dir must be an absolute path without a trailing slash", i+1)
 			}
 			c.ProjectsDir = value
+		case "letsencrypt_email":
+			if len(value) > 254 || !emailRE.MatchString(value) {
+				return Config{}, fmt.Errorf("config line %d: letsencrypt_email is not an email address", i+1)
+			}
+			c.LetsEncryptEmail = value
 		default:
 			return Config{}, fmt.Errorf("config line %d: unknown setting %q", i+1, key)
 		}

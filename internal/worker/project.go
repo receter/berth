@@ -21,6 +21,7 @@ import (
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/envfile"
 	"github.com/receter/berth/internal/ids"
+	"github.com/receter/berth/internal/nginx"
 	"github.com/receter/berth/internal/state"
 )
 
@@ -41,6 +42,21 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.CreateR
 
 	w.admin.Lock()
 	defer w.admin.Unlock()
+
+	domains, err := w.db.Domains()
+	if err != nil {
+		return none, err
+	}
+	if !onRegisteredDomain(host, domains) {
+		registered := "none yet"
+		if len(domains) > 0 {
+			registered = strings.Join(domains, ", ")
+		}
+		return none, userErr("%s is not a registered domain or one level below one (registered: %s). Add a domain on the server with \"berth domain add <domain>\"", host, registered)
+	}
+	if err := pointsHere(ctx, host.String()); err != nil {
+		return none, userErr("the hostname does not lead to this server: %v", err)
+	}
 
 	if _, err := w.db.Project(name.String()); err == nil {
 		return none, userErr("a project named %q already exists", name)
@@ -134,7 +150,6 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.CreateR
 	return api.CreateResponse{
 		Name: name.String(), Repo: repo.String(), RepoSlug: repo.Slug(),
 		Hostname: host.String(), Port: port, PublicKey: publicKey,
-		Notes: []string{"The hostname is saved but not used yet: domains, DNS checks and HTTPS arrive in stage 2. Until then the app answers on its local port only."},
 	}, nil
 }
 
@@ -184,6 +199,16 @@ func (w *Worker) remove(ctx context.Context, req api.NameRequest) (struct{}, err
 	defer cancel()
 	if err := runQuiet(rootCmd(ctx, "/", "docker", "compose", "-p", p.Name, "down", "--remove-orphans")); err != nil {
 		return struct{}{}, fmt.Errorf("could not stop the app, so nothing was removed: %w", err)
+	}
+	// Take the site away, then its certificate: Certbot would otherwise keep
+	// trying to renew it for a hostname that no longer answers.
+	if out, err := nginx.Remove(ctx, nginx.SitePath(name)); err != nil {
+		return struct{}{}, fmt.Errorf("%w: %s", err, out)
+	}
+	if host, err := ids.ParseHostname(p.Hostname); err == nil && exists(nginx.CertPath(host)) {
+		if err := runQuiet(rootCmd(ctx, "/", "certbot", "delete", "--non-interactive", "--cert-name", host.String())); err != nil {
+			return struct{}{}, err
+		}
 	}
 	_, lookupErr := user.Lookup(name.DeployUser())
 	if err := removeUserAndDir(name, p.Dir, lookupErr == nil, true); err != nil {
@@ -282,6 +307,11 @@ func (w *Worker) status(ctx context.Context, req api.NameRequest) (api.StatusRes
 		Name: p.Name, Repo: p.Repo, Hostname: p.Hostname, Port: p.Port,
 		PublicKey: p.PublicKey, LiveCommit: p.LiveCommit,
 	}
+	if host, err := ids.ParseHostname(p.Hostname); err == nil {
+		if name, err := ids.ParseName(p.Name); err == nil {
+			resp.SiteLive = exists(nginx.SitePath(name)) && exists(nginx.CertPath(host))
+		}
+	}
 	d, err := w.db.LastDeploy(p.Name)
 	// Status is polled during a deploy. Asking the app each time would fill
 	// its log with requests while it is being replaced anyway.
@@ -338,7 +368,8 @@ func (w *Worker) list(ctx context.Context, _ struct{}) (api.ListResponse, error)
 	}
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return api.ListResponse{Projects: out}, nil
+	domains, err := w.db.Domains()
+	return api.ListResponse{Projects: out, Domains: domains}, err
 }
 
 func (w *Worker) logs(ctx context.Context, req api.NameRequest) (api.LogsResponse, error) {

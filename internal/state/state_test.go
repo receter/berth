@@ -129,3 +129,18 @@ func TestDeploys(t *testing.T) {
 		t.Errorf("Audit: %v", err)
 	}
 }
+
+func TestDomains(t *testing.T) {
+	db, _ := open(t)
+	if got, err := db.Domains(); err != nil || len(got) != 0 {
+		t.Fatalf("Domains on an empty db = %q, %v", got, err)
+	}
+	for _, d := range []string{"spacequests.io", "example.com", "spacequests.io"} {
+		if err := db.AddDomain(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := db.Domains(); !reflect.DeepEqual(got, []string{"example.com", "spacequests.io"}) {
+		t.Errorf("Domains = %q", got)
+	}
+}

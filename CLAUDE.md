@@ -99,9 +99,9 @@ server {
 
 ## Points to settle while building
 
-- **Stage 1 has no DNS yet.** `create` checks that the hostname resolves to this server, but domains only matter from stage 2. Suggestion: make it a warning in stage 1.
+- **DNS checks.** Settled in stage 2: `create` refuses a hostname that is not on a registered domain or does not resolve to this server. "This server" means an address on one of its network interfaces, which holds at DigitalOcean but not behind a provider's NAT.
 - **Secrets before the first deploy.** The names come from `.env.example`, which needs a checkout. `deploy` therefore clones first, then asks for missing values in a terminal. Over MCP it stops and lists them.
-- **Default nginx site.** Dropping unknown hostnames needs a `default_server`, but Ubuntu's own default site already claims it on port 80. Setup must not change existing sites, so detect the clash and explain it.
+- **Default nginx site.** Settled in stage 2: Berth always drops unknown names on port 443. On port 80 it does so only if no other site is the default there; otherwise `berth setup` explains the clash and how to remove Ubuntu's default site.
 - **WireGuard address.** The MCP server listens only on the VPN address, so it must start after the interface is up and retry if it isn't.
 
 ## Moving an existing project to Berth

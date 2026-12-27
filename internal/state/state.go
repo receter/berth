@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS deploys (
 	finished_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS deploys_project ON deploys (project, id);
+CREATE TABLE IF NOT EXISTS domains (
+	domain   TEXT PRIMARY KEY,
+	added_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
 	at      TEXT NOT NULL,
@@ -116,6 +120,30 @@ func Open(path string) (*DB, error) {
 }
 
 func (d *DB) Close() error { return d.db.Close() }
+
+// AddDomain registers a domain. Adding one twice changes nothing.
+func (d *DB) AddDomain(domain string) error {
+	_, err := d.db.Exec(`INSERT OR IGNORE INTO domains (domain, added_at) VALUES (?, ?)`, domain, now())
+	return err
+}
+
+// Domains returns the registered domains, sorted.
+func (d *DB) Domains() ([]string, error) {
+	rows, err := d.db.Query(`SELECT domain FROM domains ORDER BY domain`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
 
 // FreePort returns the lowest port no project holds.
 func (d *DB) FreePort() (int, error) {
