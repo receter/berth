@@ -44,17 +44,8 @@ WantedBy=multi-user.target
 // the config file, projects and running apps are left alone.
 //
 // It asks no questions, so it also works when the installer is piped into a
-// shell. The Let's Encrypt address is optional and given with --email;
-// domains are added afterwards with "berth domain add". WireGuard, the berth
-// user and the MCP service arrive in stage 4.
-func Run(out io.Writer, version string, args []string) error {
-	email := ""
-	switch {
-	case len(args) == 2 && args[0] == "--email":
-		email = args[1]
-	case len(args) != 0:
-		return errors.New("usage: berth setup [--email <address for Let's Encrypt>]")
-	}
+// shell. The berth user and the MCP server arrive in stage 4.
+func Run(out io.Writer, version string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("setup needs root: run it with sudo")
 	}
@@ -84,11 +75,6 @@ func Run(out io.Writer, version string, args []string) error {
 			return err
 		}
 	}
-	if email != "" {
-		if err := config.Set(config.Path, "letsencrypt_email", email); err != nil {
-			return fmt.Errorf("--email: %w", err)
-		}
-	}
 	cfg, err := config.Load(config.Path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", config.Path, err)
@@ -115,22 +101,17 @@ func Run(out io.Writer, version string, args []string) error {
 		return err
 	}
 
-	contact := cfg.LetsEncryptEmail
-	if contact == "" {
-		contact = "none (set one with \"berth setup --email <address>\")"
-	}
 	fmt.Fprintf(out, `Berth %s is set up and the worker is running.
 
-  Service              %s
-  Config               %s
-  Projects             %s
-  Let's Encrypt email  %s
+  Service   %s
+  Config    %s
+  Projects  %s
 %s
 Create a DNS record for *.<domain> that points to this server, then:
 
   sudo berth domain add <domain>
   sudo berth create <name> git@github.com:<owner>/<repo>.git <name>.<domain>
-`, version, unitName, config.Path, cfg.ProjectsDir, contact, nginxNote)
+`, version, unitName, config.Path, cfg.ProjectsDir, nginxNote)
 	return nil
 }
 

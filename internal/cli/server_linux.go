@@ -11,4 +11,9 @@ import (
 
 func runWorker() error { return worker.Run() }
 
-func runSetup(version string, args []string) error { return setup.Run(os.Stdout, version, args) }
+func runSetup(version string, args []string) error {
+	if len(args) != 0 {
+		return usageError("berth setup")
+	}
+	return setup.Run(os.Stdout, version)
+}

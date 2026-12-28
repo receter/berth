@@ -379,7 +379,7 @@ func (w *Worker) logs(ctx context.Context, req api.NameRequest) (api.LogsRespons
 		return none, err
 	}
 	// Without the values there is nothing to mask with, so fail first.
-	vars, err := readEnv(p.Dir)
+	masker, err := logMasker(p.Dir)
 	if err != nil {
 		return none, err
 	}
@@ -389,5 +389,5 @@ func (w *Worker) logs(ctx context.Context, req api.NameRequest) (api.LogsRespons
 	if err := run(rootCmd(ctx, "/", "docker", "compose", "-p", p.Name, "logs", "--no-color", "--tail", "200"), out); err != nil {
 		return none, err
 	}
-	return api.LogsResponse{Lines: lastLines(envfile.NewMasker(vars).Mask(out.String()), 200)}, nil
+	return api.LogsResponse{Lines: lastLines(masker.Mask(out.String()), 200)}, nil
 }

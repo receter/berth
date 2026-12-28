@@ -109,7 +109,11 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	d.masker = envfile.NewMasker(vars)
+	// The log of a failed health check quotes the app, which may still be
+	// the old version, so this masks the old values too.
+	if d.masker, err = logMasker(p.Dir); err != nil {
+		return nil, err
+	}
 
 	// 1. Fetch the main branch as the deploy user.
 	d.step(api.StepFetch)
@@ -174,6 +178,10 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	d.step(api.StepStart)
 	if err := run(d.compose(ctx, "up", "--detach", "--remove-orphans"), d.log); err != nil {
 		return nil, errors.New("docker compose up failed; check the app with \"berth status\" and \"berth logs\"")
+	}
+	// Remember what the containers were started with, for masking logs.
+	if err := writeEnvFile(p.Dir, deployedEnvPath, vars); err != nil {
+		return nil, err
 	}
 	if err := d.w.db.SetLiveCommit(p.Name, commit); err != nil {
 		return nil, err

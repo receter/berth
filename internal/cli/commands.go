@@ -85,7 +85,6 @@ func cmdEnv(args []string) error {
 	fmt.Printf("Missing: %s\n", orNone(r.Missing))
 	if changed {
 		fmt.Printf("\nSaved. Run \"sudo berth deploy %s\" to apply the change.\n", req.Name)
-		fmt.Println("Until then the app still runs with the old values, and \"berth logs\" no longer masks them.")
 	}
 	return nil
 }

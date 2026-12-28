@@ -201,8 +201,42 @@ func readRepoFile(projectDir, name string) ([]byte, error) {
 // root, change it.
 var envOwner uint32 = 0
 
-// readEnv reads the project's .env. A missing file is an empty one.
+// The two files with secrets in a project folder. Both belong to root and
+// are readable by root only.
+const (
+	// envPath is the .env that Compose reads at the next deploy.
+	envPath = "repo/.env"
+	// deployedEnvPath is a copy of .env as it was when the running containers
+	// were started. Their output can contain those values even after
+	// "berth env" has changed them, so logs are masked with both. It sits
+	// outside the checkout, where no Docker build can pick it up.
+	deployedEnvPath = "env.deployed"
+)
+
 func readEnv(projectDir string) (map[string]string, error) {
+	return readEnvFile(projectDir, envPath)
+}
+
+func writeEnv(projectDir string, vars map[string]string) error {
+	return writeEnvFile(projectDir, envPath, vars)
+}
+
+// logMasker masks everything the project's containers may know: the values
+// in .env and the ones they were started with.
+func logMasker(projectDir string) (*envfile.Masker, error) {
+	current, err := readEnv(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	deployed, err := readEnvFile(projectDir, deployedEnvPath)
+	if err != nil {
+		return nil, err
+	}
+	return envfile.NewMasker(current, deployed), nil
+}
+
+// readEnvFile reads one of the two files. A missing file is an empty one.
+func readEnvFile(projectDir, rel string) (map[string]string, error) {
 	root, err := os.OpenRoot(projectDir)
 	if err != nil {
 		return nil, err
@@ -210,18 +244,18 @@ func readEnv(projectDir string) (map[string]string, error) {
 	defer root.Close()
 	// os.Root follows symlinks that stay inside the project folder, so look
 	// at the entry itself first.
-	entry, err := root.Lstat("repo/.env")
+	entry, err := root.Lstat(rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]string{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	notOurs := errors.New(".env is not a regular file owned by root; Berth did not write it")
+	notOurs := fmt.Errorf("%s is not a regular file owned by root; Berth did not write it", filepath.Base(rel))
 	if st, ok := entry.Sys().(*syscall.Stat_t); !ok || !entry.Mode().IsRegular() || st.Uid != envOwner {
 		return nil, notOurs
 	}
-	f, err := root.Open("repo/.env")
+	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
@@ -237,9 +271,9 @@ func readEnv(projectDir string) (map[string]string, error) {
 	return envfile.Parse(data)
 }
 
-// writeEnv replaces the project's .env: a new root-only file, renamed into
-// place.
-func writeEnv(projectDir string, vars map[string]string) error {
+// writeEnvFile replaces one of the two files: a new root-only file, renamed
+// into place.
+func writeEnvFile(projectDir, rel string, vars map[string]string) error {
 	data, err := envfile.Format(vars)
 	if err != nil {
 		return err
@@ -249,7 +283,7 @@ func writeEnv(projectDir string, vars map[string]string) error {
 		return err
 	}
 	defer root.Close()
-	const tmp = "repo/.env.berth-tmp"
+	tmp := rel + ".berth-tmp"
 	root.Remove(tmp) // left over from a crash
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -263,7 +297,7 @@ func writeEnv(projectDir string, vars map[string]string) error {
 		err = cerr
 	}
 	if err == nil {
-		err = root.Rename(tmp, "repo/.env")
+		err = root.Rename(tmp, rel)
 	}
 	if err != nil {
 		root.Remove(tmp)

@@ -148,17 +148,19 @@ func Missing(example []byte, vars map[string]string) []string {
 // Masker replaces secret values in text.
 type Masker struct{ r *strings.Replacer }
 
-// NewMasker masks every value of 8 or more characters, except the two that
-// Berth sets itself.
-func NewMasker(vars map[string]string) *Masker {
+// NewMasker masks every value of 8 or more characters in the given sets of
+// variables, except the two that Berth sets itself.
+func NewMasker(sets ...map[string]string) *Masker {
 	var values []string
 	seen := map[string]bool{}
-	for name, v := range vars {
-		if Reserved(name) || seen[v] || utf8.RuneCountInString(v) < MaskMinLength {
-			continue
+	for _, vars := range sets {
+		for name, v := range vars {
+			if Reserved(name) || seen[v] || utf8.RuneCountInString(v) < MaskMinLength {
+				continue
+			}
+			seen[v] = true
+			values = append(values, v)
 		}
-		seen[v] = true
-		values = append(values, v)
 	}
 	// Longest first, so a value that contains another is masked whole.
 	sort.Slice(values, func(i, j int) bool {

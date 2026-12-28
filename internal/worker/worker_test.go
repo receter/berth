@@ -60,6 +60,46 @@ func TestEnvRoundTrip(t *testing.T) {
 	}
 }
 
+// After "berth env" changes a value, the app still runs with the old one
+// until the next deploy. Logs must hide both.
+func TestLogMaskerCoversDeployedValues(t *testing.T) {
+	dir := project(t)
+	old := map[string]string{"TOKEN": "old-token-value", "KEPT": "kept-secret-value"}
+	if err := writeEnv(dir, old); err != nil {
+		t.Fatal(err)
+	}
+	// Before any deploy there is no copy, and .env alone is used.
+	m, err := logMasker(dir)
+	if err != nil || m.Mask("old-token-value") != "********" {
+		t.Fatalf("masker before a deploy: %v", err)
+	}
+	// A deploy records what the containers were started with.
+	if err := writeEnvFile(dir, deployedEnvPath, old); err != nil {
+		t.Fatal(err)
+	}
+	// Then one value is changed and another removed, without a deploy.
+	if err := writeEnv(dir, map[string]string{"TOKEN": "new-token-value"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err = logMasker(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Mask("old-token-value new-token-value kept-secret-value plain"); got != "******** ******** ******** plain" {
+		t.Errorf("Mask = %q", got)
+	}
+	st, err := os.Stat(filepath.Join(dir, "env.deployed"))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("env.deployed mode = %v, %v; want 0600, outside the checkout", st.Mode().Perm(), err)
+	}
+	// A copy that is not Berth's own stops logs instead of going unmasked.
+	os.Remove(filepath.Join(dir, "env.deployed"))
+	os.Symlink("repo/.env", filepath.Join(dir, "env.deployed"))
+	if _, err := logMasker(dir); err == nil {
+		t.Error("logMasker accepted a symlinked env.deployed")
+	}
+}
+
 // The deploy user owns the project folder and could plant symlinks in it.
 // Root must never follow one out of the folder.
 func TestEnvDoesNotFollowSymlinksOut(t *testing.T) {

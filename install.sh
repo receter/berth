@@ -7,11 +7,6 @@
 #
 #   sudo BERTH_BINARY=./berth-linux-amd64 bash install.sh
 #
-# Arguments are passed on to "berth setup", for example an address for Let's
-# Encrypt (with curl, write "sudo bash -s -- --email you@example.com"):
-#
-#   sudo bash install.sh --email you@example.com
-#
 # Running it again updates Berth. Config, projects and running apps are left
 # alone. The script never changes SSH, firewall rules or existing nginx sites.
 set -euo pipefail
@@ -97,7 +92,7 @@ main() {
   fi
   install -m 755 "$tmp/berth" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
-  if "$BIN" setup "$@"; then
+  if "$BIN" setup; then
     rm -f "$previous"
     return
   fi

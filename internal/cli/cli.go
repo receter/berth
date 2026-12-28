@@ -21,7 +21,7 @@ On the server (run with sudo):
   berth logs <name>                       Last 200 lines of app output
   berth list                              All projects and registered domains
   berth remove <name>                     Stop and remove a project and its site; keeps volumes
-  berth setup [--email <address>]         Set up or repair Berth itself
+  berth setup                             Set up or repair Berth itself
 
 Anywhere:
   berth check [dir]                       Check a repo against the repo rules

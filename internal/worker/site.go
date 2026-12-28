@@ -144,11 +144,9 @@ func (d *deployRun) setupSite(ctx context.Context) error {
 			"certonly", "--non-interactive", "--agree-tos",
 			"--webroot", "--webroot-path", nginx.AcmeDir,
 			"--cert-name", host.String(), "--domain", host.String(),
-		}
-		if email := d.w.cfg.LetsEncryptEmail; email != "" {
-			args = append(args, "--email", email)
-		} else {
-			args = append(args, "--register-unsafely-without-email")
+			// Let's Encrypt no longer sends expiry warnings, so Berth keeps
+			// no contact address. Certbot's timer renews the certificates.
+			"--register-unsafely-without-email",
 		}
 		if err := run(rootCmd(ctx, "/", "certbot", args...), d.log); err != nil {
 			return errors.New("the app runs, but Let's Encrypt did not issue a certificate for " + host.String() +

@@ -139,6 +139,11 @@ func TestMasker(t *testing.T) {
 	if got := none.Mask("x"); got != "x" {
 		t.Errorf("nil Masker changed the text")
 	}
+	// Several sets: the values in .env and the ones the app was started with.
+	both := NewMasker(map[string]string{"TOKEN": "new-token-value"}, map[string]string{"TOKEN": "old-token-value", ProjectName: "troopers-app"})
+	if got := both.Mask("old-token-value new-token-value troopers-app"); got != "******** ******** troopers-app" {
+		t.Errorf("Mask over two sets = %q", got)
+	}
 	if got := NewMasker(nil).Mask("x"); got != "x" {
 		t.Errorf("empty Masker changed the text")
 	}
