@@ -27,13 +27,13 @@ import (
 )
 
 type Worker struct {
-	cfg config.Config
-	db  *state.DB
-	ctx context.Context // cancelled when the worker stops
+	store      *state.Store
+	configPath string
+	ctx        context.Context // cancelled when the worker stops
 
 	admin   sync.Mutex      // serializes create and remove
 	mu      sync.Mutex      // guards busy
-	busy    map[string]bool // projects with a deploy, change or removal in progress
+	busy    map[string]bool // hostnames with a deploy, change or removal in progress
 	deploys sync.WaitGroup
 }
 
@@ -46,7 +46,7 @@ func userErr(format string, args ...any) error {
 	return userError{fmt.Sprintf(format, args...)}
 }
 
-var errBusy = userErr("a deploy or change is in progress for this project; try again when it has finished")
+var errBusy = userErr("a deploy or change is in progress for this deployment; try again when it has finished")
 
 // Run serves the socket until the process is told to stop.
 func Run() error {
@@ -54,19 +54,17 @@ func Run() error {
 		return errors.New("the worker must run as root; systemd starts it as berth-worker.service")
 	}
 	log.SetFlags(0) // the journal adds the time
-	cfg, err := config.Load(config.Path)
-	if err != nil {
+	if _, err := config.Load(config.Path); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(config.StateDir, 0o755); err != nil {
 		return err
 	}
-	db, err := state.Open(config.StateDB)
+	store, err := state.Open(config.StateDir)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	if n, err := db.FailInterrupted(); err != nil {
+	if n, err := store.FailInterrupted(); err != nil {
 		return err
 	} else if n > 0 {
 		log.Printf("marked %d interrupted deploy(s) as failed", n)
@@ -91,7 +89,7 @@ func Run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	w := &Worker{cfg: cfg, db: db, ctx: ctx, busy: map[string]bool{}}
+	w := &Worker{store: store, configPath: config.Path, ctx: ctx, busy: map[string]bool{}}
 	srv := &http.Server{
 		Handler:           w.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -107,7 +105,7 @@ func Run() error {
 		defer cancel()
 		srv.Shutdown(shutdown) // returns once running requests have finished
 	}()
-	log.Printf("worker listening on %s, projects in %s", config.Socket, cfg.ProjectsDir)
+	log.Printf("worker listening on %s", config.Socket)
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -124,9 +122,10 @@ func (w *Worker) routes() http.Handler {
 	route(mux, w, api.Deploy, true, w.deploy)
 	route(mux, w, api.Logs, true, w.logs)
 	route(mux, w, api.Remove, true, w.remove)
-	route(mux, w, api.Domain, true, w.domain)
-	// Status and list only read, and status is polled during a deploy, so
-	// they stay out of the audit log.
+	route(mux, w, api.Config, true, w.config)
+	// These only read, and status is polled during a deploy, so they stay
+	// out of the audit log.
+	route(mux, w, api.Access, false, w.access)
 	route(mux, w, api.Status, false, w.status)
 	route(mux, w, api.List, false, w.list)
 	return mux
@@ -143,8 +142,8 @@ func route[Req, Resp any](mux *http.ServeMux, w *Worker, action string, audited 
 		}
 		resp, err := fn(r.Context(), req)
 		if audited {
-			project, detail := describe(req)
-			w.audit(action, project, detail, err)
+			target, detail := describe(req)
+			w.audit(action, target, detail, err)
 		}
 		if err != nil {
 			status := http.StatusInternalServerError
@@ -164,29 +163,24 @@ func writeJSON(rw http.ResponseWriter, status int, v any) {
 	json.NewEncoder(rw).Encode(v)
 }
 
-// describe pulls the project and a summary out of a request for the audit
-// log. The request is unvalidated, so only well-formed names are kept, and
-// values are never included.
-func describe(req any) (project, detail string) {
-	name := ""
+// describe pulls the deployment and a summary out of a request for the
+// audit log. The request is unvalidated, so only well-formed values are
+// kept, and .env values are never included.
+func describe(req any) (target, detail string) {
+	hostname := ""
 	switch r := req.(type) {
-	case api.DomainRequest:
-		if d, err := ids.ParseHostname(r.Domain); err == nil {
-			return "-", d.String()
-		}
-		return "-", "(invalid)"
-	case api.NameRequest:
-		name = r.Name
+	case api.Target:
+		hostname = r.Hostname
 	case api.CreateRequest:
-		name = r.Name
+		hostname = r.Hostname
 		if repo, err := ids.ParseRepo(r.Repo); err == nil {
 			detail = repo.String()
 		}
-		if host, err := ids.ParseHostname(r.Hostname); err == nil {
-			detail = strings.TrimSpace(detail + " " + host.String())
+		if branch, err := ids.ParseBranch(r.Branch); err == nil {
+			detail = strings.TrimSpace(detail + " " + branch.String())
 		}
 	case api.EnvRequest:
-		name = r.Name
+		hostname = r.Hostname
 		var parts []string
 		for _, group := range []struct {
 			verb  string
@@ -203,52 +197,78 @@ func describe(req any) (project, detail string) {
 			}
 		}
 		detail = strings.Join(parts, "; ")
+	case api.ConfigRequest:
+		if r.Key == "default_domain" || r.Key == "projects_dir" {
+			return "-", "set " + r.Key
+		}
+		return "-", ""
 	}
-	if n, err := ids.ParseName(name); err == nil {
-		return n.String(), detail
+	if h, err := ids.ParseHostname(hostname); err == nil {
+		return h.String(), detail
 	}
 	return "(invalid)", detail
 }
 
-// audit records an action in the database and in the journal. Until the MCP
+// audit records an action in the audit log and in the journal. Until the MCP
 // server exists, the command line is the only source.
-func (w *Worker) audit(action, project, detail string, err error) {
+func (w *Worker) audit(action, target, detail string, err error) {
 	result := "ok"
 	if err != nil {
 		result = "failed"
 		detail = strings.TrimSpace(detail + " error: " + err.Error())
 	}
-	log.Printf("%s %s: %s %s", action, project, result, strings.ReplaceAll(detail, "\n", " | "))
-	if dbErr := w.db.Audit("cli", action, project, result, detail); dbErr != nil {
-		log.Printf("could not write the audit log: %v", dbErr)
+	log.Printf("%s %s: %s %s", action, target, result, strings.ReplaceAll(detail, "\n", " | "))
+	if auditErr := w.store.Audit("cli", action, target, result, detail); auditErr != nil {
+		log.Printf("could not write the audit log: %v", auditErr)
 	}
 }
 
-// project validates a name and loads its project.
-func (w *Worker) project(raw string) (state.Project, ids.Name, error) {
-	name, err := ids.ParseName(raw)
+// deployment is a deployment from the state file, with its fields checked
+// again and turned into the types that commands and paths are built from.
+type deployment struct {
+	state.Deployment
+	host    ids.Hostname
+	repo    ids.Repo
+	branch  ids.Branch
+	project ids.Project
+}
+
+// deployment validates a hostname and loads its deployment.
+func (w *Worker) deployment(raw string) (deployment, error) {
+	host, err := ids.ParseHostname(raw)
 	if err != nil {
-		return state.Project{}, name, userError{err.Error()}
+		return deployment{}, userError{err.Error()}
 	}
-	p, err := w.db.Project(name.String())
+	saved, err := w.store.Deployment(host.String())
 	if errors.Is(err, state.ErrNotFound) {
-		return p, name, userErr("there is no project named %q", name)
+		return deployment{}, userErr("there is no deployment at %s", host)
 	}
-	return p, name, err
+	if err != nil {
+		return deployment{}, err
+	}
+	d := deployment{Deployment: saved, host: host}
+	var err1, err2, err3 error
+	d.repo, err1 = ids.ParseRepo(saved.Repo)
+	d.branch, err2 = ids.ParseBranch(saved.Branch)
+	d.project, err3 = ids.ParseProject(saved.Project)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return deployment{}, fmt.Errorf("the state file holds an invalid entry for %s: %w", host, err)
+	}
+	return d, nil
 }
 
-func (w *Worker) lock(name string) bool {
+func (w *Worker) lock(hostname string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.busy[name] {
+	if w.busy[hostname] {
 		return false
 	}
-	w.busy[name] = true
+	w.busy[hostname] = true
 	return true
 }
 
-func (w *Worker) unlock(name string) {
+func (w *Worker) unlock(hostname string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	delete(w.busy, name)
+	delete(w.busy, hostname)
 }

@@ -1,146 +1,172 @@
 package state
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/receter/berth/internal/ids"
 )
 
-func open(t *testing.T) (*DB, string) {
+func parts(t *testing.T, hostname, repo, branch string) (ids.Hostname, ids.Repo, ids.Branch) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "state.db")
-	db, err := Open(path)
+	h, err1 := ids.ParseHostname(hostname)
+	r, err2 := ids.ParseRepo(repo)
+	b, err3 := ids.ParseBranch(branch)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		t.Fatal(err)
+	}
+	return h, r, b
+}
+
+func create(t *testing.T, s *Store, hostname, repo, branch string) Deployment {
+	t.Helper()
+	h, r, b := parts(t, hostname, repo, branch)
+	d, err := s.Create(h, r, b, "/srv/berth/"+hostname, "ssh-ed25519 AAAA")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	return db, path
+	return d
 }
 
-func TestProjects(t *testing.T) {
-	db, path := open(t)
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
-		t.Errorf("state.db mode = %v, %v; want 0600", st.Mode().Perm(), err)
-	}
-
-	port, err := db.FreePort()
-	if err != nil || port != PortMin {
-		t.Fatalf("FreePort = %d, %v", port, err)
-	}
-	a := Project{Name: "alpha", Repo: "git@github.com:o/alpha.git", Hostname: "alpha.example.com", Port: port, Dir: "/srv/berth/alpha", PublicKey: "ssh-ed25519 AAAA"}
-	if err := db.CreateProject(a); err != nil {
+func TestDeployments(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if port, _ = db.FreePort(); port != PortMin+1 {
-		t.Errorf("second FreePort = %d", port)
-	}
-	// The name, hostname and port are each unique.
-	for _, dup := range []Project{
-		{Name: "alpha", Hostname: "other.example.com", Port: 20500},
-		{Name: "beta", Hostname: "alpha.example.com", Port: 20500},
-		{Name: "beta", Hostname: "beta.example.com", Port: PortMin},
-	} {
-		if err := db.CreateProject(dup); err == nil {
-			t.Errorf("CreateProject(%+v) succeeded; want a conflict", dup)
-		}
+	if st, err := os.Stat(filepath.Join(dir, "state.json")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("state.json mode = %v, %v; want 0600", st.Mode().Perm(), err)
 	}
 
-	got, err := db.Project("alpha")
-	if err != nil || got.Repo != a.Repo || got.Port != PortMin || got.Dir != a.Dir || got.CreatedAt == "" {
-		t.Errorf("Project = %+v, %v", got, err)
+	prod := create(t, s, "isdf.spacequests.io", "receter/isdf", "main")
+	dev := create(t, s, "isdf-dev.spacequests.io", "receter/isdf", "dev")
+	if prod.Port != PortMin || dev.Port != PortMin+1 {
+		t.Errorf("ports = %d, %d", prod.Port, dev.Port)
 	}
-	if _, err := db.Project("nope"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("unknown project: %v", err)
+	if prod.Project != "isdf-spacequests-io" || dev.Project != "isdf-dev-spacequests-io" || prod.CreatedAt == "" {
+		t.Errorf("projects = %q, %q", prod.Project, dev.Project)
 	}
-	if owner, _ := db.HostnameOwner("alpha.example.com"); owner != "alpha" {
-		t.Errorf("HostnameOwner = %q", owner)
+	// Two hostnames that turn into the same project name still get different ones.
+	clash := create(t, s, "isdf.dev-spacequests.io", "receter/other", "main")
+	if clash.Project != "isdf-dev-spacequests-io-2" {
+		t.Errorf("clashing project = %q", clash.Project)
 	}
-	if owner, err := db.HostnameOwner("free.example.com"); owner != "" || err != nil {
-		t.Errorf("HostnameOwner(free) = %q, %v", owner, err)
-	}
-
-	if err := db.SetLiveCommit("alpha", "abc123"); err != nil {
-		t.Fatal(err)
-	}
-	list, err := db.Projects()
-	if err != nil || len(list) != 1 || list[0].LiveCommit != "abc123" {
-		t.Errorf("Projects = %+v, %v", list, err)
+	// A hostname is used once.
+	h, r, b := parts(t, "isdf.spacequests.io", "receter/else", "main")
+	if _, err := s.Create(h, r, b, "/x", "k"); err == nil {
+		t.Error("the same hostname was created twice")
 	}
 
-	// Removing a project frees its port and drops its deploys.
-	if _, err := db.StartDeploy("alpha", "fetch"); err != nil {
+	if _, err := s.Deployment("nope.example.com"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown deployment: %v", err)
+	}
+	var names []string
+	for _, d := range s.Deployments() {
+		names = append(names, d.Hostname)
+	}
+	if want := []string{"isdf-dev.spacequests.io", "isdf.dev-spacequests.io", "isdf.spacequests.io"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("Deployments = %q", names)
+	}
+
+	newBranch, _ := ids.ParseBranch("staging")
+	s.SetBranch(dev.Hostname, newBranch)
+	s.SetLiveCommit(prod.Hostname, "abc123")
+
+	// Everything survives a restart of the worker.
+	s, err = Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DeleteProject("alpha"); err != nil {
+	if d, _ := s.Deployment(prod.Hostname); d.LiveCommit != "abc123" || d.Repo != "receter/isdf" || d.Dir != "/srv/berth/isdf.spacequests.io" {
+		t.Errorf("after reopening: %+v", d)
+	}
+	if d, _ := s.Deployment(dev.Hostname); d.Branch != "staging" {
+		t.Errorf("branch after reopening: %q", d.Branch)
+	}
+
+	// Deleting frees the port and the project name.
+	if err := s.Delete(prod.Hostname); err != nil {
 		t.Fatal(err)
 	}
-	if port, _ = db.FreePort(); port != PortMin {
-		t.Errorf("FreePort after delete = %d", port)
-	}
-	if _, err := db.LastDeploy("alpha"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("deploys survived the delete: %v", err)
+	again := create(t, s, "isdf.spacequests.io", "receter/isdf", "main")
+	if again.Port != PortMin || again.Project != "isdf-spacequests-io" || again.LiveCommit != "" {
+		t.Errorf("recreated deployment = %+v", again)
 	}
 }
 
 func TestDeploys(t *testing.T) {
-	db, path := open(t)
-	if _, err := db.LastDeploy("alpha"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("LastDeploy on empty db: %v", err)
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	a := create(t, s, "a.example.com", "o/a", "main")
+	b := create(t, s, "b.example.com", "o/b", "main")
+
+	if _, err := s.StartDeploy("nope.example.com", "fetch"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deploy of an unknown deployment: %v", err)
 	}
-	first, _ := db.StartDeploy("alpha", "fetch")
-	if err := db.FinishDeploy(first, Failed, "missing .env values", []string{"A", "B"}, "log"); err != nil {
-		t.Fatal(err)
+	first, _ := s.StartDeploy(a.Hostname, "fetch")
+	s.FinishDeploy(a.Hostname, Failed, "missing .env values", []string{"A", "B"}, "log")
+	d, _ := s.Deployment(a.Hostname)
+	if d.Deploy.ID != first || d.Deploy.Status != Failed || !reflect.DeepEqual(d.Deploy.Missing, []string{"A", "B"}) || d.Deploy.Log != "log" || d.Deploy.FinishedAt == "" {
+		t.Errorf("failed deploy = %+v", d.Deploy)
 	}
-	d, err := db.LastDeploy("alpha")
-	if err != nil || d.Status != Failed || !reflect.DeepEqual(d.Missing, []string{"A", "B"}) || d.Log != "log" || d.FinishedAt == "" {
-		t.Errorf("LastDeploy = %+v, %v", d, err)
+	// What a caller gets is a copy.
+	d.Deploy.Missing[0] = "changed"
+	if again, _ := s.Deployment(a.Hostname); again.Deploy.Missing[0] != "A" {
+		t.Error("a caller could change the stored state")
 	}
 
-	second, _ := db.StartDeploy("alpha", "fetch")
-	db.SetDeployStep(second, "build")
-	db.SetDeployCommit(second, "abc123")
-	other, _ := db.StartDeploy("beta", "fetch")
-	db.FinishDeploy(other, Succeeded, "", nil, "")
-
-	d, _ = db.LastDeploy("alpha")
-	if d.ID != second || d.Status != Running || d.Step != "build" || d.Commit != "abc123" || len(d.Missing) != 0 {
-		t.Errorf("running deploy = %+v", d)
+	second, _ := s.StartDeploy(a.Hostname, "fetch")
+	s.SetDeployStep(a.Hostname, "build")
+	s.SetDeployCommit(a.Hostname, "abc123")
+	other, _ := s.StartDeploy(b.Hostname, "fetch")
+	s.FinishDeploy(b.Hostname, Succeeded, "", nil, "")
+	if second != first+1 || other != second+1 {
+		t.Errorf("deploy ids = %d, %d, %d; want them to count up", first, second, other)
 	}
 
 	// A restart of the worker fails whatever was still running, and nothing else.
-	db.Close()
-	db, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if n, err := db.FailInterrupted(); n != 1 || err != nil {
+	s, _ = Open(dir)
+	if n, err := s.FailInterrupted(); n != 1 || err != nil {
 		t.Errorf("FailInterrupted = %d, %v", n, err)
 	}
-	if d, _ = db.LastDeploy("alpha"); d.Status != Failed || d.Error == "" || d.Step != "build" {
-		t.Errorf("interrupted deploy = %+v", d)
+	if d, _ = s.Deployment(a.Hostname); d.Deploy.Status != Failed || d.Deploy.Error == "" || d.Deploy.Step != "build" || d.Deploy.Commit != "abc123" {
+		t.Errorf("interrupted deploy = %+v", d.Deploy)
 	}
-	if d, _ = db.LastDeploy("beta"); d.Status != Succeeded {
-		t.Errorf("finished deploy was changed: %+v", d)
+	if d, _ = s.Deployment(b.Hostname); d.Deploy.Status != Succeeded || d.Deploy.Missing == nil {
+		t.Errorf("finished deploy was changed: %+v", d.Deploy)
 	}
-	if err := db.Audit("cli", "deploy", "alpha", "ok", ""); err != nil {
-		t.Errorf("Audit: %v", err)
+	if next, _ := s.StartDeploy(b.Hostname, "fetch"); next != other+1 {
+		t.Errorf("deploy id after reopening = %d, want %d", next, other+1)
 	}
 }
 
-func TestDomains(t *testing.T) {
-	db, _ := open(t)
-	if got, err := db.Domains(); err != nil || len(got) != 0 {
-		t.Fatalf("Domains on an empty db = %q, %v", got, err)
+func TestAuditAndDamage(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	s.Audit("cli", "deploy", "a.example.com", "ok", "")
+	s.Audit("cli", "env", "a.example.com", "failed", "set TOKEN error: no")
+	data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("audit.log = %q, %v", data, err)
 	}
-	for _, d := range []string{"spacequests.io", "example.com", "spacequests.io"} {
-		if err := db.AddDomain(d); err != nil {
-			t.Fatal(err)
-		}
+	var entry map[string]string
+	if err := json.Unmarshal([]byte(lines[1]), &entry); err != nil || entry["action"] != "env" || entry["result"] != "failed" || entry["at"] == "" {
+		t.Errorf("audit line = %q, %v", lines[1], err)
 	}
-	if got, _ := db.Domains(); !reflect.DeepEqual(got, []string{"example.com", "spacequests.io"}) {
-		t.Errorf("Domains = %q", got)
+	if st, _ := os.Stat(filepath.Join(dir, "audit.log")); st.Mode().Perm() != 0o600 {
+		t.Errorf("audit.log mode = %v; want 0600", st.Mode().Perm())
+	}
+
+	// A damaged state file stops the worker instead of starting empty and
+	// handing out ports that are in use.
+	os.WriteFile(filepath.Join(dir, "state.json"), []byte("{not json"), 0o600)
+	if _, err := Open(dir); err == nil {
+		t.Error("a damaged state file was accepted")
 	}
 }

@@ -1,21 +1,25 @@
-// Package state is the worker's database: projects, ports, deploys and the
-// audit log. Only the worker opens it.
+// Package state is what the worker remembers: the deployments, their ports
+// and each one's last deploy, in one JSON file, plus an audit log with one
+// line per action. Only the worker reads and writes them. The data is small,
+// so every change rewrites the whole file.
 package state
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/receter/berth/internal/api"
-
-	_ "modernc.org/sqlite" // SQLite driver that needs no C compiler
+	"github.com/receter/berth/internal/ids"
 )
 
-// Ports that projects are given on 127.0.0.1.
+// Ports that deployments are given on 127.0.0.1.
 const (
 	PortMin = 20000
 	PortMax = 20999
@@ -30,289 +34,276 @@ const (
 
 var ErrNotFound = errors.New("not found")
 
-const schema = `
-CREATE TABLE IF NOT EXISTS projects (
-	name        TEXT PRIMARY KEY,
-	repo        TEXT NOT NULL,
-	hostname    TEXT NOT NULL UNIQUE,
-	port        INTEGER NOT NULL UNIQUE,
-	dir         TEXT NOT NULL,
-	public_key  TEXT NOT NULL,
-	live_commit TEXT NOT NULL DEFAULT '',
-	created_at  TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS deploys (
-	id          INTEGER PRIMARY KEY AUTOINCREMENT,
-	project     TEXT NOT NULL,
-	status      TEXT NOT NULL,
-	step        TEXT NOT NULL,
-	commit_sha  TEXT NOT NULL DEFAULT '',
-	error       TEXT NOT NULL DEFAULT '',
-	missing     TEXT NOT NULL DEFAULT '[]',
-	log         TEXT NOT NULL DEFAULT '',
-	started_at  TEXT NOT NULL,
-	finished_at TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS deploys_project ON deploys (project, id);
-CREATE TABLE IF NOT EXISTS domains (
-	domain   TEXT PRIMARY KEY,
-	added_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS audit (
-	id      INTEGER PRIMARY KEY AUTOINCREMENT,
-	at      TEXT NOT NULL,
-	source  TEXT NOT NULL,
-	action  TEXT NOT NULL,
-	project TEXT NOT NULL,
-	result  TEXT NOT NULL,
-	detail  TEXT NOT NULL DEFAULT ''
-);`
-
-type Project struct {
-	Name       string
-	Repo       string
-	Hostname   string
-	Port       int
-	Dir        string // the project folder; the checkout is in Dir/repo
-	PublicKey  string
-	LiveCommit string // the commit of the containers that were last started
-	CreatedAt  string
+// Deployment is one app at one URL.
+type Deployment struct {
+	Hostname   string  `json:"hostname"`
+	Repo       string  `json:"repo"`
+	Branch     string  `json:"branch"`
+	Port       int     `json:"port"`
+	Dir        string  `json:"dir"`     // its folder; the checkout is in Dir/repo
+	Project    string  `json:"project"` // the Compose project name
+	PublicKey  string  `json:"public_key"`
+	LiveCommit string  `json:"live_commit"` // the commit of the containers that were last started
+	CreatedAt  string  `json:"created_at"`
+	Deploy     *Deploy `json:"deploy,omitempty"` // the most recent deploy
 }
 
 type Deploy struct {
-	ID         int64
-	Project    string
-	Status     string
-	Step       string
-	Commit     string
-	Error      string
-	Missing    []string // .env names without a value, if that stopped the deploy
-	Log        string
-	StartedAt  string
-	FinishedAt string
+	ID         int64    `json:"id"`
+	Status     string   `json:"status"`
+	Step       string   `json:"step"`
+	Commit     string   `json:"commit"`
+	Error      string   `json:"error"`
+	Missing    []string `json:"missing"` // .env names without a value, if that stopped the deploy
+	Log        string   `json:"log"`     // the end of the output, already masked
+	StartedAt  string   `json:"started_at"`
+	FinishedAt string   `json:"finished_at"`
 }
 
-type DB struct{ db *sql.DB }
+type file struct {
+	LastDeployID int64                  `json:"last_deploy_id"`
+	Deployments  map[string]*Deployment `json:"deployments"`
+}
+
+type Store struct {
+	mu        sync.Mutex
+	statePath string
+	auditPath string
+	data      file
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// Open opens the database, creating it readable by its owner only.
-func Open(path string) (*DB, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+// Open loads the state from a folder, or starts empty.
+func Open(dir string) (*Store, error) {
+	s := &Store{
+		statePath: filepath.Join(dir, "state.json"),
+		auditPath: filepath.Join(dir, "audit.log"),
+		data:      file{Deployments: map[string]*Deployment{}},
+	}
+	data, err := os.ReadFile(s.statePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, s.save()
+	}
 	if err != nil {
 		return nil, err
 	}
-	f.Close()
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, err
+	if err := json.Unmarshal(data, &s.data); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", s.statePath, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, err
+	if s.data.Deployments == nil {
+		s.data.Deployments = map[string]*Deployment{}
 	}
-	// One connection keeps writes in order without any locking of our own.
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("state database: %w", err)
-	}
-	return &DB{db}, nil
+	return s, nil
 }
 
-func (d *DB) Close() error { return d.db.Close() }
-
-// AddDomain registers a domain. Adding one twice changes nothing.
-func (d *DB) AddDomain(domain string) error {
-	_, err := d.db.Exec(`INSERT OR IGNORE INTO domains (domain, added_at) VALUES (?, ?)`, domain, now())
-	return err
-}
-
-// Domains returns the registered domains, sorted.
-func (d *DB) Domains() ([]string, error) {
-	rows, err := d.db.Query(`SELECT domain FROM domains ORDER BY domain`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// FreePort returns the lowest port no project holds.
-func (d *DB) FreePort() (int, error) {
-	rows, err := d.db.Query(`SELECT port FROM projects`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	used := map[int]bool{}
-	for rows.Next() {
-		var p int
-		if err := rows.Scan(&p); err != nil {
-			return 0, err
-		}
-		used[p] = true
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for p := PortMin; p <= PortMax; p++ {
-		if !used[p] {
-			return p, nil
-		}
-	}
-	return 0, fmt.Errorf("all ports from %d to %d are in use", PortMin, PortMax)
-}
-
-// CreateProject saves a new project. The name, hostname and port must all be
-// unused; the database enforces it.
-func (d *DB) CreateProject(p Project) error {
-	_, err := d.db.Exec(
-		`INSERT INTO projects (name, repo, hostname, port, dir, public_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.Repo, p.Hostname, p.Port, p.Dir, p.PublicKey, now())
-	return err
-}
-
-const projectColumns = `name, repo, hostname, port, dir, public_key, live_commit, created_at`
-
-func scanProject(row interface{ Scan(...any) error }) (Project, error) {
-	var p Project
-	err := row.Scan(&p.Name, &p.Repo, &p.Hostname, &p.Port, &p.Dir, &p.PublicKey, &p.LiveCommit, &p.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, ErrNotFound
-	}
-	return p, err
-}
-
-func (d *DB) Project(name string) (Project, error) {
-	return scanProject(d.db.QueryRow(`SELECT `+projectColumns+` FROM projects WHERE name = ?`, name))
-}
-
-// HostnameOwner returns the name of the project that uses a hostname, or ""
-// if it is free.
-func (d *DB) HostnameOwner(hostname string) (string, error) {
-	var name string
-	err := d.db.QueryRow(`SELECT name FROM projects WHERE hostname = ?`, hostname).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return name, err
-}
-
-func (d *DB) Projects() ([]Project, error) {
-	rows, err := d.db.Query(`SELECT ` + projectColumns + ` FROM projects ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Project
-	for rows.Next() {
-		p, err := scanProject(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
-func (d *DB) SetLiveCommit(name, commit string) error {
-	_, err := d.db.Exec(`UPDATE projects SET live_commit = ? WHERE name = ?`, commit, name)
-	return err
-}
-
-// DeleteProject removes a project and its deploy history. The audit log
-// keeps the record that it existed.
-func (d *DB) DeleteProject(name string) error {
-	tx, err := d.db.Begin()
+// save writes the state to a new file and renames it into place, so a crash
+// leaves either the old state or the new one. Callers hold the lock.
+func (s *Store) save() error {
+	data, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM deploys WHERE project = ?`, name); err != nil {
+	tmp := s.statePath + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM projects WHERE name = ?`, name); err != nil {
+	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return os.Rename(tmp, s.statePath)
+}
+
+func clone(d *Deployment) Deployment {
+	c := *d
+	if d.Deploy != nil {
+		dp := *d.Deploy
+		dp.Missing = append([]string{}, d.Deploy.Missing...)
+		c.Deploy = &dp
+	}
+	return c
+}
+
+// Deployment returns the deployment at a hostname, or ErrNotFound.
+func (s *Store) Deployment(hostname string) (Deployment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.data.Deployments[hostname]
+	if !ok {
+		return Deployment{}, ErrNotFound
+	}
+	return clone(d), nil
+}
+
+// Deployments returns all deployments, sorted by hostname.
+func (s *Store) Deployments() []Deployment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Deployment, 0, len(s.data.Deployments))
+	for _, d := range s.data.Deployments {
+		out = append(out, clone(d))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
+	return out
+}
+
+// Create saves a new deployment and gives it a free port and a Compose
+// project name that no other deployment has.
+func (s *Store) Create(host ids.Hostname, repo ids.Repo, branch ids.Branch, dir, publicKey string) (Deployment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data.Deployments[host.String()]; ok {
+		return Deployment{}, fmt.Errorf("a deployment at %s already exists", host)
+	}
+	ports, projects := map[int]bool{}, map[string]bool{}
+	for _, d := range s.data.Deployments {
+		ports[d.Port] = true
+		projects[d.Project] = true
+	}
+	port := PortMin
+	for ports[port] {
+		port++
+	}
+	if port > PortMax {
+		return Deployment{}, fmt.Errorf("all ports from %d to %d are in use", PortMin, PortMax)
+	}
+	n := 1
+	for projects[ids.ProjectFor(host, n).String()] {
+		n++
+	}
+	d := &Deployment{
+		Hostname: host.String(), Repo: repo.String(), Branch: branch.String(),
+		Port: port, Dir: dir, Project: ids.ProjectFor(host, n).String(),
+		PublicKey: publicKey, CreatedAt: now(),
+	}
+	s.data.Deployments[d.Hostname] = d
+	if err := s.save(); err != nil {
+		delete(s.data.Deployments, d.Hostname)
+		return Deployment{}, err
+	}
+	return clone(d), nil
+}
+
+// update changes one deployment and saves.
+func (s *Store) update(hostname string, change func(*Deployment)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.data.Deployments[hostname]
+	if !ok {
+		return ErrNotFound
+	}
+	change(d)
+	return s.save()
+}
+
+func (s *Store) SetBranch(hostname string, branch ids.Branch) error {
+	return s.update(hostname, func(d *Deployment) { d.Branch = branch.String() })
+}
+
+func (s *Store) SetLiveCommit(hostname, commit string) error {
+	return s.update(hostname, func(d *Deployment) { d.LiveCommit = commit })
+}
+
+// Delete forgets a deployment. The audit log keeps the record of it.
+func (s *Store) Delete(hostname string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.data.Deployments, hostname)
+	return s.save()
 }
 
 // StartDeploy records a new running deploy and returns its ID.
-func (d *DB) StartDeploy(project, step string) (int64, error) {
-	res, err := d.db.Exec(`INSERT INTO deploys (project, status, step, started_at) VALUES (?, ?, ?, ?)`,
-		project, Running, step, now())
-	if err != nil {
-		return 0, err
+func (s *Store) StartDeploy(hostname, step string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.data.Deployments[hostname]
+	if !ok {
+		return 0, ErrNotFound
 	}
-	return res.LastInsertId()
+	s.data.LastDeployID++
+	d.Deploy = &Deploy{ID: s.data.LastDeployID, Status: Running, Step: step, Missing: []string{}, StartedAt: now()}
+	return d.Deploy.ID, s.save()
 }
 
-func (d *DB) SetDeployStep(id int64, step string) error {
-	_, err := d.db.Exec(`UPDATE deploys SET step = ? WHERE id = ?`, step, id)
-	return err
+func (s *Store) SetDeployStep(hostname, step string) error {
+	return s.update(hostname, func(d *Deployment) {
+		if d.Deploy != nil {
+			d.Deploy.Step = step
+		}
+	})
 }
 
-func (d *DB) SetDeployCommit(id int64, commit string) error {
-	_, err := d.db.Exec(`UPDATE deploys SET commit_sha = ? WHERE id = ?`, commit, id)
-	return err
+func (s *Store) SetDeployCommit(hostname, commit string) error {
+	return s.update(hostname, func(d *Deployment) {
+		if d.Deploy != nil {
+			d.Deploy.Commit = commit
+		}
+	})
 }
 
 // FinishDeploy saves the result. The log must already be masked.
-func (d *DB) FinishDeploy(id int64, status, errText string, missing []string, log string) error {
+func (s *Store) FinishDeploy(hostname, status, errText string, missing []string, log string) error {
 	if missing == nil {
 		missing = []string{}
 	}
-	names, err := json.Marshal(missing)
-	if err != nil {
-		return err
-	}
-	_, err = d.db.Exec(`UPDATE deploys SET status = ?, error = ?, missing = ?, log = ?, finished_at = ? WHERE id = ?`,
-		status, errText, string(names), log, now(), id)
-	return err
-}
-
-// LastDeploy returns a project's most recent deploy, or ErrNotFound.
-func (d *DB) LastDeploy(project string) (Deploy, error) {
-	var dp Deploy
-	var missing string
-	err := d.db.QueryRow(
-		`SELECT id, project, status, step, commit_sha, error, missing, log, started_at, finished_at
-		 FROM deploys WHERE project = ? ORDER BY id DESC LIMIT 1`, project).
-		Scan(&dp.ID, &dp.Project, &dp.Status, &dp.Step, &dp.Commit, &dp.Error, &missing, &dp.Log, &dp.StartedAt, &dp.FinishedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return dp, ErrNotFound
-	}
-	if err != nil {
-		return dp, err
-	}
-	if err := json.Unmarshal([]byte(missing), &dp.Missing); err != nil {
-		return dp, err
-	}
-	return dp, nil
+	return s.update(hostname, func(d *Deployment) {
+		if d.Deploy != nil {
+			d.Deploy.Status, d.Deploy.Error, d.Deploy.Missing = status, errText, missing
+			d.Deploy.Log, d.Deploy.FinishedAt = log, now()
+		}
+	})
 }
 
 // FailInterrupted marks deploys that were running when the worker stopped.
 // It returns how many there were.
-func (d *DB) FailInterrupted() (int64, error) {
-	res, err := d.db.Exec(`UPDATE deploys SET status = ?, error = ?, finished_at = ? WHERE status = ?`,
-		Failed, "interrupted: the worker stopped during this deploy", now(), Running)
-	if err != nil {
-		return 0, err
+func (s *Store) FailInterrupted() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, d := range s.data.Deployments {
+		if d.Deploy != nil && d.Deploy.Status == Running {
+			d.Deploy.Status, d.Deploy.FinishedAt = Failed, now()
+			d.Deploy.Error = "interrupted: the worker stopped during this deploy"
+			n++
+		}
 	}
-	return res.RowsAffected()
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.save()
 }
 
-// Audit records one action. detail must never hold a secret value.
-func (d *DB) Audit(source, action, project, result, detail string) error {
-	_, err := d.db.Exec(`INSERT INTO audit (at, source, action, project, result, detail) VALUES (?, ?, ?, ?, ?, ?)`,
-		now(), source, action, project, result, detail)
+// Audit appends one action to the audit log. detail must never hold a
+// secret value.
+func (s *Store) Audit(source, action, target, result, detail string) error {
+	line, err := json.Marshal(struct {
+		At     string `json:"at"`
+		Source string `json:"source"`
+		Action string `json:"action"`
+		Target string `json:"target"`
+		Result string `json:"result"`
+		Detail string `json:"detail,omitempty"`
+	}{now(), source, action, target, result, detail})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(s.auditPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }

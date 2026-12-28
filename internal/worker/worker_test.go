@@ -5,18 +5,20 @@ package worker
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/ids"
 )
 
 // These tests cover the worker's helpers. The worker itself needs root and a
 // real server, and is tested there.
 
-// project makes a project folder with a checkout folder, owned by whoever
+// project makes a deployment folder with a checkout folder, owned by whoever
 // runs the tests.
 func project(t *testing.T) string {
 	t.Helper()
@@ -231,47 +233,76 @@ func TestTail(t *testing.T) {
 	}
 }
 
-func TestCommandName(t *testing.T) {
+func TestCommands(t *testing.T) {
 	ctx := context.Background()
 	d := &deployRun{}
-	d.p.Name, d.p.Dir = "demo", "/srv/berth/demo"
-	if got := commandName(d.compose(ctx, "up", "--detach", "--remove-orphans")); got != "docker compose up" {
+	d.dep.Dir = "/srv/berth/isdf.spacequests.io"
+	d.dep.project, _ = ids.ParseProject("isdf-spacequests-io")
+	up := d.compose(ctx, "up", "--detach", "--remove-orphans")
+	if got := commandName(up); got != "docker compose up" {
 		t.Errorf("commandName = %q", got)
 	}
-	cmd := d.git(ctx, deployUser{1000, 1000}, "fetch", "--depth", "1", "origin", "main")
-	if got := commandName(cmd); !strings.HasPrefix(got, "git fetch") {
+	if got := strings.Join(up.Args, " "); !strings.Contains(got, "-p isdf-spacequests-io -f compose.yml up") || up.Dir != "/srv/berth/isdf.spacequests.io/repo" {
+		t.Errorf("compose command = %q in %q", got, up.Dir)
+	}
+	git := d.git(ctx, gitUser{1000, 1000}, "fetch", "--depth", "1", "origin", "refs/heads/main")
+	if got := commandName(git); !strings.HasPrefix(got, "git fetch") {
 		t.Errorf("commandName = %q", got)
 	}
 	// Commands get a fixed environment and never the worker's own.
 	t.Setenv("BERTH_TEST_LEAK", "x")
-	for _, e := range append(cmd.Env, d.compose(ctx, "build").Env...) {
-		if strings.HasPrefix(e, "BERTH_TEST_LEAK=") {
-			t.Error("the worker's environment leaks into commands")
+	env := strings.Join(append(append([]string{}, git.Env...), up.Env...), "\n")
+	if strings.Contains(env, "BERTH_TEST_LEAK") {
+		t.Error("the worker's environment leaks into commands")
+	}
+	// Git hands its ssh command to a shell. It must be the same constant
+	// for every deployment; only the environment names the key.
+	other := gitCmd(ctx, gitUser{1000, 1000}, "/srv/berth/other.example.com", "fetch")
+	sshOf := func(cmd *exec.Cmd) (ssh, key string) {
+		for _, e := range cmd.Env {
+			if v, ok := strings.CutPrefix(e, "GIT_SSH_COMMAND="); ok {
+				ssh = v
+			}
+			if v, ok := strings.CutPrefix(e, "BERTH_DEPLOY_KEY="); ok {
+				key = v
+			}
 		}
+		return ssh, key
 	}
-	if cmd.SysProcAttr.Credential == nil || cmd.SysProcAttr.Credential.Uid != 1000 || len(cmd.SysProcAttr.Credential.Groups) != 0 {
-		t.Errorf("git does not run as the deploy user alone: %+v", cmd.SysProcAttr.Credential)
+	ssh1, key1 := sshOf(git)
+	ssh2, key2 := sshOf(other)
+	if ssh1 != ssh2 || ssh1 != sshCommand || strings.Contains(ssh1, "isdf") || !strings.Contains(ssh1, `-i "$BERTH_DEPLOY_KEY"`) {
+		t.Errorf("ssh command = %q and %q; want one constant", ssh1, ssh2)
 	}
-	if d.compose(ctx, "build").SysProcAttr.Credential != nil {
+	if key1 != "/srv/berth/isdf.spacequests.io/deploy_key" || key2 != "/srv/berth/other.example.com/deploy_key" {
+		t.Errorf("deploy keys = %q, %q", key1, key2)
+	}
+	if git.SysProcAttr.Credential == nil || git.SysProcAttr.Credential.Uid != 1000 || len(git.SysProcAttr.Credential.Groups) != 0 {
+		t.Errorf("git does not run as berth-git alone: %+v", git.SysProcAttr.Credential)
+	}
+	if up.SysProcAttr.Credential != nil {
 		t.Error("docker should run as root")
 	}
 }
 
 func TestDescribeKeepsValuesOut(t *testing.T) {
-	project, detail := describe(api.EnvRequest{
-		Name:     "demo",
+	target, detail := describe(api.EnvRequest{
+		Hostname: "a.example.com",
 		Set:      map[string]string{"TOKEN": "s3cret-value", "bad name\n": "x"},
 		Generate: []string{"SESSION"},
 		Unset:    []string{"OLD"},
 	})
-	if project != "demo" || detail != "set TOKEN; generate SESSION; unset OLD" {
-		t.Errorf("describe = %q, %q", project, detail)
+	if target != "a.example.com" || detail != "set TOKEN; generate SESSION; unset OLD" {
+		t.Errorf("describe = %q, %q", target, detail)
 	}
-	if project, _ := describe(api.NameRequest{Name: "bad\nname"}); project != "(invalid)" {
-		t.Errorf("an invalid name reached the audit log: %q", project)
+	if target, _ := describe(api.Target{Hostname: "bad\nname"}); target != "(invalid)" {
+		t.Errorf("an invalid hostname reached the audit log: %q", target)
 	}
-	_, detail = describe(api.CreateRequest{Name: "demo", Repo: "git@github.com:o/r.git", Hostname: "bad host\n"})
-	if detail != "git@github.com:o/r.git" {
-		t.Errorf("describe(create) = %q", detail)
+	target, detail = describe(api.CreateRequest{Repo: "o/r", Hostname: "a.example.com", Branch: "bad branch\n"})
+	if target != "a.example.com" || detail != "o/r" {
+		t.Errorf("describe(create) = %q, %q", target, detail)
+	}
+	if _, detail := describe(api.ConfigRequest{Key: "bad\nkey", Value: "x"}); detail != "" {
+		t.Errorf("describe(config) = %q", detail)
 	}
 }

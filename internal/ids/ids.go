@@ -1,41 +1,32 @@
-// Package ids holds the input types that end up in file paths, user names and
-// command arguments. Their fields are unexported, so the only way to get a
-// non-empty value is through a Parse function.
+// Package ids holds the input types that end up in file paths, command
+// arguments and config files. Their fields are unexported, so the only way to
+// get a non-empty value is through a Parse function.
 package ids
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-// Name is a project name. It is also the Compose project name and the prefix
-// of the deploy user, "<name>-deploy", which Linux limits to 32 characters.
-type Name struct{ s string }
-
-var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
-
-func ParseName(s string) (Name, error) {
-	if !nameRE.MatchString(s) {
-		return Name{}, errors.New("invalid project name: use 2–24 lowercase letters, digits or hyphens, starting with a letter")
-	}
-	return Name{s}, nil
-}
-
-func (n Name) String() string { return n.s }
-
-// DeployUser is the system user that owns the project folder and runs git.
-func (n Name) DeployUser() string { return n.s + "-deploy" }
-
-// Hostname is the full public address of a project, such as
-// "troopers.spacequests.io".
+// Hostname is the address of a deployment, such as "isdf.spacequests.io". It
+// identifies the deployment and names its folder and nginx config.
 type Hostname struct{ s string }
 
 var labelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func ParseHostname(s string) (Hostname, error) {
-	bad := errors.New(`invalid hostname: give the full lowercase address, such as "app.example.com"`)
+	bad := errors.New(`invalid URL: give the full lowercase hostname, such as "app.example.com"`)
 	if len(s) > 253 {
+		return Hostname{}, bad
+	}
+	if strings.Contains(s, "_") {
+		// The most likely mistake, so say what to do about it.
+		if fixed, err := ParseHostname(strings.ReplaceAll(s, "_", "-")); err == nil {
+			return Hostname{}, fmt.Errorf("invalid URL: Let's Encrypt does not issue certificates for names with an underscore; use %q instead", fixed)
+		}
 		return Hostname{}, bad
 	}
 	labels := strings.Split(s, ".")
@@ -56,35 +47,77 @@ func ParseHostname(s string) (Hostname, error) {
 
 func (h Hostname) String() string { return h.s }
 
-// Under reports whether h is the domain itself or exactly one level below
-// it, which is what one wildcard DNS record covers.
-func (h Hostname) Under(domain Hostname) bool {
-	if h.s == domain.s {
-		return true
-	}
-	sub, ok := strings.CutSuffix(h.s, "."+domain.s)
-	return ok && sub != "" && !strings.Contains(sub, ".")
-}
+// Repo is a repository on GitHub, given as "owner/name".
+type Repo struct{ owner, name string }
 
-// Repo is an SSH address on GitHub, such as "git@github.com:owner/repo.git".
-type Repo struct{ s, slug string }
-
-var repoRE = regexp.MustCompile(`^git@github\.com:([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})$`)
+var repoRE = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})$`)
 
 func ParseRepo(s string) (Repo, error) {
-	bad := errors.New(`invalid repo: give a GitHub SSH address, such as "git@github.com:owner/repo.git"`)
+	bad := errors.New(`invalid repo: give it as "owner/name", as on GitHub`)
 	m := repoRE.FindStringSubmatch(s)
-	if m == nil {
+	if m == nil || m[2] == "." || m[2] == ".." || strings.HasSuffix(m[2], ".git") {
 		return Repo{}, bad
 	}
-	name := strings.TrimSuffix(m[2], ".git")
-	if name == "" || name == "." || name == ".." {
-		return Repo{}, bad
-	}
-	return Repo{s: s, slug: m[1] + "/" + name}, nil
+	return Repo{owner: m[1], name: m[2]}, nil
 }
 
-func (r Repo) String() string { return r.s }
+func (r Repo) String() string {
+	if r.name == "" {
+		return ""
+	}
+	return r.owner + "/" + r.name
+}
 
-// Slug is the "owner/repo" form that the gh command line expects.
-func (r Repo) Slug() string { return r.slug }
+// Name is the part after the slash.
+func (r Repo) Name() string { return r.name }
+
+// SSH is the address git fetches from.
+func (r Repo) SSH() string { return "git@github.com:" + r.String() + ".git" }
+
+// KeysURL is the GitHub page where deploy keys are added.
+func (r Repo) KeysURL() string { return "https://github.com/" + r.String() + "/settings/keys" }
+
+// Branch is a branch name.
+type Branch struct{ s string }
+
+var branchRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+
+func ParseBranch(s string) (Branch, error) {
+	if !branchRE.MatchString(s) || strings.Contains(s, "..") || strings.Contains(s, "//") ||
+		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock") {
+		return Branch{}, errors.New(`invalid branch: give a plain branch name, such as "main"`)
+	}
+	return Branch{s}, nil
+}
+
+func (b Branch) String() string { return b.s }
+
+// Ref is the full name git uses, so a tag of the same name is never taken
+// for the branch.
+func (b Branch) Ref() string { return "refs/heads/" + b.s }
+
+// Project is a Compose project name. Compose names a deployment's
+// containers, networks and volumes after it.
+type Project struct{ s string }
+
+var projectRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,259}$`)
+
+func ParseProject(s string) (Project, error) {
+	if !projectRE.MatchString(s) {
+		return Project{}, errors.New("invalid Compose project name")
+	}
+	return Project{s}, nil
+}
+
+// ProjectFor makes the project name for a hostname: its dots become
+// hyphens, as in "isdf-spacequests-io". Two hostnames can end up the same
+// that way, so from n = 2 on the number is added.
+func ProjectFor(h Hostname, n int) Project {
+	s := strings.ReplaceAll(h.s, ".", "-")
+	if n > 1 {
+		s += "-" + strconv.Itoa(n)
+	}
+	return Project{s}
+}
+
+func (p Project) String() string { return p.s }

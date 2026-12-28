@@ -1,26 +1,30 @@
 # Berth: version 1 spec
 
-Dec 27, 2026
+Dec 28, 2026
 
 ## Scope
 
-Version 1 of Berth is a single Go program that deploys trusted Docker Compose projects from git to one server, each on its own HTTPS subdomain. An agent runs it through MCP over WireGuard.
+Version 1 of Berth is a single Go program that deploys trusted Docker Compose projects from git to one server, each at its own HTTPS URL. An agent runs it through MCP over SSH.
+
+A repo can have several deployments, such as production and dev. Each one is identified by its URL and has its own branch, data, secrets, port and deploy key.
 
 | Area | In version 1 | Left out |
 | --- | --- | --- |
 | Projects | Trusted Node and SQLite projects with a Compose file | Other people’s code, MariaDB projects |
 | Interface | Command line and MCP | Admin web UI |
-| DNS | One wildcard record per domain, created by hand | DigitalOcean API calls |
-| Certificates | One Let’s Encrypt certificate per project | Wildcard certificate |
+| Access | SSH, with a key that can only start the MCP server | A VPN such as WireGuard |
+| URLs | One hostname per deployment, on any domain | Several hostnames per deployment, such as `www` |
+| DNS | Records created by hand; one wildcard record can cover all subdomains | DNS API calls |
+| Certificates | One Let’s Encrypt certificate per deployment | Wildcard certificates |
 | Deploys | A few seconds of downtime | Zero downtime, rollback |
-| Servers | One | Several servers sharing a domain |
+| Servers | One | Several servers managed together |
 | Backups | Handled by the existing daily server backup | Backups before each deploy |
 
 To undo a bad release, revert the commit in git and deploy again. That does not undo database changes.
 
 ## Architecture
 
-One Go binary runs on Ubuntu 24.04 or newer as two systemd services, so the part that receives requests has no root access.
+One Go binary runs on Ubuntu 24.04 or newer. Its worker is a systemd service. The MCP server is a separate process that SSH starts for each session as an unprivileged user, so the part that receives requests has no root access.
 
 Only the worker has root, and the agent never talks to it directly.
 
@@ -30,12 +34,12 @@ flowchart LR
   git["Git host<br/>Read-only deploy keys"]
   visitors["Visitors<br/>Public internet"]
   subgraph server["Your server"]
-    mcp["MCP server<br/>Unprivileged, VPN only"]
+    mcp["MCP server<br/>Unprivileged, started by SSH"]
     worker["Worker<br/>Root, fixed actions only"]
-    nginx["nginx<br/>One config per project"]
+    nginx["nginx<br/>One config per deployment"]
     apps["Project containers<br/>Ports on 127.0.0.1 only"]
   end
-  agent -->|WireGuard| mcp
+  agent -->|SSH| mcp
   mcp -->|socket| worker
   worker -->|pulls code| git
   worker -->|writes config, reloads| nginx
@@ -48,21 +52,36 @@ The worker accepts requests only through a local Unix socket. The command line u
 
 | Path on the server | Contents | Access |
 | --- | --- | --- |
-| `<projects_dir>/<name>/repo` | Checked-out code | `<name>-deploy` |
-| `<projects_dir>/<name>/repo/.env` | Port, Compose project name and secrets | Root only |
-| `<projects_dir>/<name>/.ssh` | Deploy key | `<name>-deploy` |
-| `/etc/nginx/conf.d/berth-<name>.conf` | Site config | Root |
-| `/var/lib/berth/state.db` | Projects, ports, deploys and audit log | Root |
+| `<projects_dir>/<hostname>/repo` | Checked-out code | `berth-git` |
+| `<projects_dir>/<hostname>/repo/.env` | Port, Compose project name and secrets | Root only |
+| `<projects_dir>/<hostname>/env.deployed` | The secrets as the running app got them, for masking logs | Root only |
+| `<projects_dir>/<hostname>/deploy_key` | Deploy key | `berth-git` |
+| `/etc/nginx/conf.d/berth-<hostname>.conf` | Site config | Root |
+| `/etc/berth/config.toml` | Settings | Root |
+| `/var/lib/berth/state.json` | Deployments, ports and each one’s last deploy | Root only |
+| `/var/lib/berth/audit.log` | One line per action | Root only |
 
-`projects_dir` is set in `/etc/berth/config.toml` and defaults to `/srv/berth`. Changing it affects only new projects; each existing project keeps the path saved in the state database.
+Each deployment’s folder is named after its hostname, such as `/srv/berth/isdf.spacequests.io`. The checkout has its own subfolder to keep the deploy key out of git and Docker builds.
 
-Every checkout folder is called `repo`, and Compose names containers and volumes after the folder. The tool therefore sets `COMPOSE_PROJECT_NAME=<name>` in each `.env`, so projects never share containers or data.
+Berth uses two system users, however many deployments there are. Neither can use Docker.
 
-`<projects_dir>/<name>` is also the home directory of `<name>-deploy`, so everything for a project sits in one place. The checkout stays in its own subfolder to keep the deploy key out of git and Docker builds.
+- **`berth-mcp`** runs the MCP server and has no access to the deployment folders. It can log in over SSH, but only with keys that are restricted to starting the MCP server.
+- **`berth-git`** fetches code and owns the checkouts, so `git` never runs as root. It cannot log in.
 
-nginx configs stay in `/etc/nginx`. nginx loads them with root privileges, so they don’t belong in a folder owned by a less privileged user. The tool can regenerate them at any time from its state database.
+The config file has two settings that matter day to day. The worker reads them on every deploy, so edits need no restart.
 
-The Go dependencies stay few: the official MCP Go SDK and a SQLite driver that needs no C compiler.
+| Setting | Default | Effect of a change |
+| --- | --- | --- |
+| `projects_dir` | `/srv/berth` | New deployments only; existing ones keep their saved path |
+| `default_domain` | Empty | Only changes the URL suggested for new deployments |
+
+Every checkout folder is called `repo`, and Compose names containers and volumes after the folder. Berth therefore sets a unique `COMPOSE_PROJECT_NAME` in each `.env`, made from the hostname, such as `isdf-spacequests-io`. If that name is taken, it adds a number.
+
+A deployment’s data therefore belongs to its URL. A deployment at a new URL starts with empty volumes.
+
+nginx configs stay in `/etc/nginx`. nginx loads them with root privileges, so they don’t belong in a folder owned by a less privileged user. The tool can regenerate them at any time from its state file.
+
+The only Go dependency is the official MCP Go SDK. State is a JSON file, because the data is small and only the worker writes it.
 
 ## Repo rules
 
@@ -115,92 +134,131 @@ Version 1 ships one guide, `node-sqlite`, for a Vite front end with a Node backe
 
 ## Commands and MCP tools
 
-The agent gets seven tools. It can set secrets but never read them, and adding domains or removing projects is only possible on the server’s command line. Every command starts with `berth`.
+One command, `berth deploy`, handles both the first deploy and every update. The agent gets seven tools; it can set secrets but never read them, and it cannot remove deployments.
 
 | Action | Command | MCP tool | Result |
 | --- | --- | --- | --- |
-| Add a domain | `berth domain add <domain>` | None | Whether its wildcard record points to this server |
+| Add a deployment | `berth deploy <owner/repo>` | `create_deployment` | Public deploy key |
+| Deploy or redeploy | `berth deploy <owner/repo>` | `deploy` | Terminal: live progress. MCP: a deploy ID, straight away |
+| Set secrets | `berth env <target>` | `set_env` | Saves or generates values; returns only their names |
+| Check progress | `berth status <target>` | `status` | Current step, commit, health, set and missing `.env` names |
+| Read logs | `berth logs <target>` | `logs` | Last 200 lines, secrets masked |
+| List deployments | `berth list` | `list_deployments` | Repo, URL, branch, commit and health |
+| Remove a deployment | `berth remove <target>` | None | After a warning, deletes the app, its site and certificate, its data and its secrets |
+| Change a setting | `berth config set default_domain <domain>` | None | The new value |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
-| Add a project | `berth create <name> <repo> <hostname>` | `create_project` | Public deploy key and assigned port |
-| Set secrets | `berth env <name>` | `set_env` | Saves or generates values; returns only their names |
-| Deploy or redeploy | `berth deploy <name>` | `deploy` | Terminal: live progress. MCP: a deploy ID, straight away |
-| Check progress | `berth status <name>` | `status` | Current step, commit, health, set and missing `.env` names |
-| Read logs | `berth logs <name>` | `logs` | Last 200 lines, secrets masked |
-| List projects | `berth list` | `list_projects` | Name, URL, commit and health, plus registered domains |
-| Remove a project | `berth remove <name>` | None | Stops the app and removes its site; keeps volumes |
 
-`deploy` returns immediately over MCP because a build can outlast an MCP request. The agent then polls `status` until the deploy succeeds or fails.
+`<target>` is a URL or a repo. If a repo has several deployments, Berth asks which one.
 
-In a terminal, `berth deploy` asks for any missing `.env` values without showing them, continues, and prints progress until the deploy finishes. It exits with an error if the deploy fails. Without a terminal to ask in, it stops and lists the missing names.
+### In a terminal
 
-Inputs are strict:
+The first deploy asks for everything it needs:
 
-- **Name:** 2–24 lowercase letters, digits or hyphens, starting with a letter. This keeps `<name>-deploy` within Linux’s 32-character limit.
-- **Hostname:** the full address, such as `troopers.spacequests.io`. It must be a registered domain or one level below it, and not already in use.
-- **Repo:** an SSH address on GitHub.
+```
+> sudo berth deploy receter/isdf
+  URL (isdf.spacequests.io):
+  Branch (main):
+  Add this read-only deploy key to GitHub, then press Enter:
+    ssh-ed25519 AAAA...
+    https://github.com/receter/isdf/settings/keys
+  SESSION_SECRET (Enter to generate):
+  Live at https://isdf.spacequests.io
+```
+
+After that, Berth lists the existing deployments and asks for a number. There is no default, so pressing Enter by habit cannot update production:
+
+```
+> sudo berth deploy receter/isdf
+  1) isdf.spacequests.io       main   deployed 2 days ago
+  2) isdf-dev.spacequests.io   dev    deployed 1 hour ago
+  3) new deployment
+  Number:
+```
+
+- The suggested URL is the repo name on the default domain. There is no suggestion if no default domain is set or that URL is already in use.
+- `--url` and `--branch` skip those questions.
+- Secrets are not shown while they are typed.
+- The command exits with an error if the deploy fails.
+
+### Without a terminal
+
+Scripts must pass `--url`, and it must belong to an existing deployment, so a typo cannot create a new one. If `.env` values are missing, the deploy stops and lists their names.
+
+### Over MCP
+
+Every tool that acts on a deployment requires its URL, so the agent never guesses between dev and production. Adding a deployment is a separate tool because Claude Code has to add the key to GitHub before the first deploy.
+
+`deploy` returns immediately because a build can outlast an MCP request. The agent then polls `status` until the deploy succeeds or fails.
+
+### Input rules
+
+- **Repo:** `owner/name` on GitHub.
+- **URL:** a full hostname of lowercase letters, digits, hyphens and dots, not used by another deployment. Underscores are refused because Let’s Encrypt does not issue certificates for them; Berth suggests a hyphen instead.
+- **Branch:** must exist in the repo. It is saved with the deployment and not asked again.
 
 ## How it works
 
-### Add a domain
+### Add a deployment
 
-One server can host projects on any number of domains.
+1. Validate the repo and URL, and check that the URL is free.
+2. Create the folder, generate a deploy key for this deployment, and reserve a port between 20000 and 20999.
+3. Show the public key. In a terminal, a person adds it to GitHub. Over MCP, Claude Code adds it with `gh repo deploy-key add`, using the GitHub login on the dev machine. The server never holds a GitHub token.
+4. Before the first fetch, test that the key works and the branch exists.
 
-1. Create a wildcard record, such as `*.spacequests.io`, that points to the server. To use the bare domain too, give it its own record.
-2. Run `berth domain add spacequests.io`. The tool looks up a random subdomain to confirm that the wildcard works.
-
-Projects can only use registered domains, so the agent cannot deploy to a mistyped or unknown one.
-
-### Create a project
-
-1. Validate the name, repo and hostname, and check that the hostname resolves to this server.
-2. Create the system user `<name>-deploy`, with the project folder as its home, no login and no Docker access.
-3. Generate a deploy key for this repo and reserve a port between 20000 and 20999.
-4. Return the public key. Claude Code adds it to the repo as read-only with `gh repo deploy-key add`, using the GitHub login on the dev machine. The server never holds a GitHub token.
+If this is interrupted, the deployment stays in the list as “not deployed yet” and can be continued later. Until its first deploy, its branch can still be changed.
 
 ### Deploy
 
-Only one deploy runs per project at a time.
+Only one deploy runs per deployment at a time.
 
-1. Fetch the main branch as `<name>-deploy`, cloning it the first time, and record the commit.
+1. Fetch the deployment’s branch as `berth-git`, cloning it the first time, and record the commit.
 2. Set `APP_PORT` and `COMPOSE_PROJECT_NAME` in `.env`, then run the repo checks. If values are missing, ask for them in a terminal; otherwise stop and list the names.
 3. Build the images. If this fails, the old version keeps running.
 4. Run `docker compose up -d --remove-orphans`.
 5. Request the app’s home page for up to 60 seconds. Any response below 500 passes.
-6. On the first successful deploy, set up the site as described below.
+6. If the site isn’t live yet, set it up as described below.
 7. Save the result and clean up dangling images and build cache older than 7 days.
 
 If step 5 fails, the new version stays in place, because version 1 has no rollback. The deploy is marked failed and `status` includes the last log lines.
 
 ### Set up the site
 
-1. Write an HTTP-only nginx config that serves just the Let’s Encrypt challenge.
-2. Request the certificate with Certbot.
-3. Write the HTTPS config, which forwards traffic to `127.0.0.1:<APP_PORT>` and redirects HTTP to HTTPS. It supports WebSockets and uploads up to 50 MB.
+1. Write an HTTP-only nginx config that serves just the Let’s Encrypt challenge folder.
+2. Ask Let’s Encrypt’s staging server for a test certificate, with Certbot’s dry run. It checks the URL from the internet exactly as the real request will, but a failure there does not count against the limits.
+3. If that fails, stop without requesting a certificate. The app keeps running, and the deploy fails with the server’s IP address and the command to run again.
+4. If it works, request the real certificate with Certbot.
+5. Write the HTTPS config, which forwards traffic to `127.0.0.1:<APP_PORT>` and redirects HTTP to HTTPS. It supports WebSockets and uploads up to 50 MB.
+
+The dry run catches wrong DNS, a closed port 80 in the firewall and a stray IPv6 record, and it also works behind a proxy such as Cloudflare. Any domain works without registering it in Berth, as long as its DNS points to the server.
 
 Every config change runs `nginx -t` before a reload. If the test fails, the previous file is restored. A failed certificate request is not retried automatically, because Let’s Encrypt limits failed attempts.
 
-Certbot’s timer renews certificates and reloads nginx afterwards.
+Certbot’s timer renews certificates and reloads nginx afterwards. Berth keeps no contact address for Let’s Encrypt, which no longer sends expiry warnings.
+
+### Remove a deployment
+
+`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
 
 ### Server restart
 
-systemd starts WireGuard, Docker, nginx and the tool. Docker’s restart policy brings back the apps, so sites return even if the tool is broken. The worker marks any interrupted deploy as failed.
+systemd starts Docker, nginx and the worker. Docker’s restart policy brings back the apps, so sites return even if the tool is broken. The worker marks any interrupted deploy as failed.
 
 ## Security rules
 
-The main accepted risk is that anyone who can push to a project’s main branch can gain root on the server at the next deploy. Git accounts therefore need two-factor login, and main branches need protection.
+The main accepted risk is that anyone who can push to a deployed branch can gain root on the server at the next deploy. Git accounts therefore need two-factor login, and deployed branches need protection.
 
-- **Network:** the provider’s firewall allows only TCP 80 and 443 and the WireGuard UDP port. SSH and MCP are reachable only over WireGuard.
-- **Access:** MCP also requires a token, stored hashed on the server. The VPN is not the only lock.
-- **Privileges:** the MCP server runs unprivileged and can only send the worker the fixed actions listed above.
+- **Network:** the provider’s firewall allows only TCP 22, 80 and 443. Berth does not manage the firewall.
+- **Access:** MCP runs over SSH. Its key is listed for `berth-mcp` with a forced command, so it can start the MCP server and nothing else: no shell and no forwarding. Use a key made for this purpose.
+- **Privileges:** the MCP server runs unprivileged and can only send the worker the fixed actions listed above. The worker knows who is on the other end of its socket, and offers `berth-mcp` only those.
 - **Commands:** the worker starts `git`, `docker`, `nginx` and `certbot` with separate arguments, never through a shell.
-- **Git:** deploy keys are read-only and unique to each repo. GitHub’s SSH host key is pinned during setup.
+- **Git:** deploy keys are read-only and unique to each deployment. GitHub’s SSH host key is pinned during setup.
 - **Secrets:** `.env` is readable only by root. MCP and the later admin UI can set values and show which are set, but never return them. The tool can also generate random secrets itself. Any value of 8 or more characters is masked in logs.
-- **Unknown subdomains:** nginx drops requests for names without a project, since the wildcard sends them all here.
-- **Approval:** Claude Code is set to ask before `create_project` and `deploy`.
+- **Unknown hostnames:** nginx drops requests for hostnames without a deployment, which a wildcard DNS record would otherwise send here.
+- **Approval:** Claude Code is set to ask before `create_deployment` and `deploy`.
 - **Audit:** every action is recorded with its time, source and result.
 
-If WireGuard breaks, the provider’s web console is the way back in. Test it before closing public SSH.
+SSH stays reachable from the internet, with password logins switched off. An admin account with sudo is part of setting up the server, not of Berth.
 
 ## Install and update
 
@@ -211,20 +269,19 @@ The GitHub repo and npm package are public, so servers and dev machines can down
 The script:
 
 1. Checks for root and Ubuntu 24.04 or newer.
-2. Installs whatever is missing from Docker, nginx, Certbot, Git and WireGuard.
+2. Installs whatever is missing from Docker, nginx, Certbot and Git. If it installs nginx itself, it removes the welcome site that Ubuntu enables with it, so that Berth can drop requests for unknown hostnames.
 3. Downloads the `berth` binary for the server’s processor and verifies its checksum.
 4. Runs `berth setup`.
 
 `berth setup`:
 
-1. Asks for a Let’s Encrypt email and the first domain.
-2. Uses the existing WireGuard interface, or creates one along with a config for the first dev machine.
-3. Creates the `berth` user, folders, config file and systemd services, and pins GitHub’s SSH host key.
-4. Starts the services and prints the command that connects Claude Code. The access token is shown only once.
+1. Asks no questions. The default domain is set afterwards with `berth config set`.
+2. Creates the `berth-mcp` and `berth-git` users, folders, config file and the worker’s systemd service, and pins GitHub’s SSH host key.
+3. Starts the worker and prints how to connect Claude Code: the command that allows an SSH key to use MCP, and the command to run on the dev machine.
 
 Running the script again updates the binary and restarts the tool. Config, projects and running apps are left alone. If the new version doesn’t start, the script restores the previous one.
 
-The script never changes SSH, firewall rules or existing nginx sites. It lists the firewall changes to make by hand, because an automatic mistake there could lock you out.
+The script never changes SSH settings, firewall rules or nginx sites that were there before it. It lists the ports the provider’s firewall should allow, to be set by hand, because an automatic mistake there could lock you out.
 
 ### On a dev machine
 
@@ -245,9 +302,9 @@ Commands that manage projects work only on the server. One GitHub Actions releas
 Each stage ends with something that works on a real server.
 
 1. **Worker and command line:** install on a clean server, then create and deploy a small Node and SQLite app, reachable on its local port.
-2. **nginx and certificates:** the same app, live on its HTTPS subdomain.
+2. **nginx and certificates:** the same app, live at its HTTPS URL.
 3. **Data:** the SQLite database survives a redeploy and a reboot.
-4. **MCP:** Claude Code creates and deploys a project over WireGuard.
+4. **MCP:** Claude Code creates and deploys a project over SSH.
 5. **Docker guide and npm:** publish the npm package, then have Claude Code package, check and deploy a project that has no Docker files.
 6. **README:** written last, from the finished tool. It opens with what Berth is for and the warning to deploy only code you trust, then covers installing, a first deploy, redeploying, all commands, updating and fixing common problems.
 
@@ -263,10 +320,14 @@ Version 1 is done when all of these pass:
 - [ ] A Compose file with a public port is refused
 - [ ] A broken nginx config doesn’t affect other sites
 - [ ] All sites come back after a reboot, including with the tool disabled
-- [ ] From outside the VPN, only ports 80, 443 and WireGuard respond
+- [ ] From outside, only ports 22, 80 and 443 respond
+- [ ] The MCP key cannot open a shell on the server
 - [ ] A secret printed by an app appears masked in `logs`
 - [ ] A SQLite project starts correctly from a restored daily backup
-- [ ] Two projects on one server keep separate containers and volumes
+- [ ] Two deployments of the same repo keep separate branches, data, secrets and containers
 - [ ] A first deploy in a terminal asks for missing values and finishes in one run
+- [ ] Without working DNS or with port 80 closed, the app runs, no certificate is requested, and deploying again after the fix makes the site live
+- [ ] Removing a deployment warns first, then deletes its containers, data and certificate
+- [ ] Without a terminal, a missing or unknown URL is refused
 - [ ] The npm package runs `berth check .` on macOS and Linux
 - [ ] Following only the README takes a clean server to a first live project

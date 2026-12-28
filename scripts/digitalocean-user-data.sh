@@ -15,7 +15,8 @@
 # to the droplet instead, as the README describes.
 set -euo pipefail
 
-# The user you log in as. Not "berth": Berth creates that user for itself.
+# The admin user you log in as. It gets sudo. Don't pick "berth-git" or
+# "berth-mcp": Berth creates those for itself.
 ADMIN_USER="ops"
 
 export DEBIAN_FRONTEND=noninteractive

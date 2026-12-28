@@ -5,32 +5,6 @@ import (
 	"testing"
 )
 
-func TestParseName(t *testing.T) {
-	good := []string{"ab", "troopers", "a1", "my-app", "a-", "x" + strings.Repeat("y", 23)}
-	bad := []string{
-		"", "a", "1app", "-app", "App", "my_app", "my app", "my.app",
-		"x" + strings.Repeat("y", 24), // 25 characters
-		"app\n", "app/..", "../etc", "app;rm", "äpp", "app\x00",
-	}
-	for _, s := range good {
-		n, err := ParseName(s)
-		if err != nil {
-			t.Errorf("ParseName(%q) failed: %v", s, err)
-		}
-		if n.String() != s {
-			t.Errorf("ParseName(%q).String() = %q", s, n.String())
-		}
-		if u := n.DeployUser(); len(u) > 32 {
-			t.Errorf("deploy user %q is longer than 32 characters", u)
-		}
-	}
-	for _, s := range bad {
-		if n, err := ParseName(s); err == nil || n.String() != "" {
-			t.Errorf("ParseName(%q) = %q, %v; want an error and an empty name", s, n, err)
-		}
-	}
-}
-
 func TestParseHostname(t *testing.T) {
 	good := []string{
 		"troopers.spacequests.io", "spacequests.io", "a.b.c.example.com",
@@ -39,9 +13,10 @@ func TestParseHostname(t *testing.T) {
 	bad := []string{
 		"", "localhost", "Troopers.spacequests.io", "*.spacequests.io",
 		"app..example.com", ".example.com", "example.com.", "-app.example.com",
-		"app-.example.com", "app_1.example.com", "app.example.com/x",
+		"app-.example.com", "app.example.com/x", "https://app.example.com",
 		"app.example.com:80", "app.example.com\n", "app example.com",
 		"127.0.0.1", "10.0.0.1.5", "app.example.com;", "$(id).example.com",
+		"../etc", "app/../x.example.com",
 		strings.Repeat("a", 64) + ".example.com",
 		strings.Repeat("abcdefgh.", 30) + "com", // longer than 253
 	}
@@ -57,29 +32,36 @@ func TestParseHostname(t *testing.T) {
 	}
 }
 
+func TestHostnameWithUnderscore(t *testing.T) {
+	_, err := ParseHostname("my_app.example.com")
+	if err == nil || !strings.Contains(err.Error(), `"my-app.example.com"`) || !strings.Contains(err.Error(), "Let's Encrypt") {
+		t.Errorf("underscore: %v; want the reason and a suggestion", err)
+	}
+	// No suggestion when a hyphen would not make it valid either.
+	for _, s := range []string{"_app.example.com", "my_app", "my_app.example.com;rm"} {
+		if _, err := ParseHostname(s); err == nil || strings.Contains(err.Error(), "use ") {
+			t.Errorf("ParseHostname(%q): %v", s, err)
+		}
+	}
+}
+
 func TestParseRepo(t *testing.T) {
-	good := map[string]string{
-		"git@github.com:receter/troopers.git": "receter/troopers",
-		"git@github.com:receter/troopers":     "receter/troopers",
-		"git@github.com:My-Org/my.repo_1.git": "My-Org/my.repo_1",
-		"git@github.com:a/.github":            "a/.github",
+	r, err := ParseRepo("receter/isdf")
+	if err != nil || r.String() != "receter/isdf" || r.Name() != "isdf" ||
+		r.SSH() != "git@github.com:receter/isdf.git" ||
+		r.KeysURL() != "https://github.com/receter/isdf/settings/keys" {
+		t.Errorf("ParseRepo = %q %q %q %q, %v", r, r.Name(), r.SSH(), r.KeysURL(), err)
+	}
+	for _, s := range []string{"My-Org/my.repo_1", "a/.github", "a/b"} {
+		if r, err := ParseRepo(s); err != nil || r.String() != s {
+			t.Errorf("ParseRepo(%q) = %q, %v", s, r, err)
+		}
 	}
 	bad := []string{
-		"", "receter/troopers", "https://github.com/receter/troopers.git",
-		"ssh://git@github.com/receter/troopers.git",
-		"git@gitlab.com:receter/troopers.git", "git@github.com.evil.io:a/b.git",
-		"git@github.com:receter/troopers.git\n", "git@github.com:/troopers.git",
-		"git@github.com:receter/", "git@github.com:receter/.git",
-		"git@github.com:receter/..", "git@github.com:receter/a/b.git",
-		"git@github.com:-o/x.git", "git@github.com:receter/a b.git",
-		"-oProxyCommand=id git@github.com:a/b.git", "git@github.com:a/b.git --upload-pack=id",
-		"root@github.com:a/b.git",
-	}
-	for s, slug := range good {
-		r, err := ParseRepo(s)
-		if err != nil || r.String() != s || r.Slug() != slug {
-			t.Errorf("ParseRepo(%q) = %q (slug %q), %v; want slug %q", s, r, r.Slug(), err, slug)
-		}
+		"", "isdf", "receter/", "/isdf", "receter/isdf.git", "receter/.", "receter/..",
+		"receter/a/b", "git@github.com:receter/isdf.git", "https://github.com/receter/isdf",
+		"receter/isdf\n", "-o/x", "receter/a b", "receter/isdf --upload-pack=id", "receter/isdf;id",
+		"../x", strings.Repeat("a", 40) + "/x",
 	}
 	for _, s := range bad {
 		if r, err := ParseRepo(s); err == nil || r.String() != "" {
@@ -88,26 +70,46 @@ func TestParseRepo(t *testing.T) {
 	}
 }
 
-func TestHostnameUnder(t *testing.T) {
-	h := func(s string) Hostname {
-		v, err := ParseHostname(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	domain := h("spacequests.io")
-	for _, s := range []string{"spacequests.io", "troopers.spacequests.io", "a-b.spacequests.io"} {
-		if !h(s).Under(domain) {
-			t.Errorf("%s should be under %s", s, domain)
+func TestParseBranch(t *testing.T) {
+	for _, s := range []string{"main", "dev", "feature/login", "release-1.2", "v2_fix"} {
+		b, err := ParseBranch(s)
+		if err != nil || b.String() != s || b.Ref() != "refs/heads/"+s {
+			t.Errorf("ParseBranch(%q) = %q, %v", s, b, err)
 		}
 	}
-	for _, s := range []string{"a.b.spacequests.io", "spacequests.com", "evilspacequests.io", "spacequests.io.evil.com", "io.spacequests.io.x"} {
-		if h(s).Under(domain) {
-			t.Errorf("%s should not be under %s", s, domain)
+	bad := []string{
+		"", "-x", "--upload-pack=id", "a..b", "a//b", "a/", "/a", "a.", "a.lock", "a b",
+		"a\n", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "@{u}", "refs/heads/main;id",
+		strings.Repeat("a", 201),
+	}
+	for _, s := range bad {
+		if b, err := ParseBranch(s); err == nil || b.String() != "" {
+			t.Errorf("ParseBranch(%q) = %q, %v; want an error", s, b, err)
 		}
 	}
-	if !h("app.apps.example.com").Under(h("apps.example.com")) || h("example.com").Under(h("apps.example.com")) {
-		t.Error("a registered subdomain is matched wrongly")
+}
+
+func TestProject(t *testing.T) {
+	h, _ := ParseHostname("isdf.spacequests.io")
+	if got := ProjectFor(h, 1).String(); got != "isdf-spacequests-io" {
+		t.Errorf("ProjectFor = %q", got)
+	}
+	if got := ProjectFor(h, 2).String(); got != "isdf-spacequests-io-2" {
+		t.Errorf("ProjectFor(2) = %q", got)
+	}
+	// Whatever a hostname produces is a name Compose accepts.
+	long, err := ParseHostname(strings.Repeat("abcdefgh.", 26) + "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Project{ProjectFor(h, 1), ProjectFor(h, 12), ProjectFor(long, 999)} {
+		if back, err := ParseProject(p.String()); err != nil || back != p {
+			t.Errorf("ProjectFor made %q, which ParseProject refuses: %v", p, err)
+		}
+	}
+	for _, s := range []string{"", "-x", "A", "a.b", "a_b", "a b", "a/b", "a\n", "--volumes"} {
+		if p, err := ParseProject(s); err == nil || p.String() != "" {
+			t.Errorf("ParseProject(%q) = %q, %v; want an error", s, p, err)
+		}
 	}
 }

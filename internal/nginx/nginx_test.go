@@ -103,14 +103,16 @@ func TestDefault(t *testing.T) {
 }
 
 func TestPaths(t *testing.T) {
-	name, _ := ids.ParseName("default")
-	if SitePath(name) == DefaultPath {
-		t.Error("a project named \"default\" would overwrite the default config")
-	}
-	if got := SitePath(name); got != "/etc/nginx/conf.d/berth-default.conf" {
+	h := host(t, "isdf.spacequests.io")
+	if got := SitePath(h); got != "/etc/nginx/conf.d/berth-isdf.spacequests.io.conf" {
 		t.Errorf("SitePath = %q", got)
 	}
-	if got := CertPath(host(t, "a.example.com")); got != "/etc/letsencrypt/live/a.example.com/fullchain.pem" {
+	// A hostname always has a dot, so no deployment can overwrite the
+	// default config.
+	if !strings.HasSuffix(DefaultPath, "/berth.conf") || SitePath(h) == DefaultPath {
+		t.Errorf("DefaultPath = %q", DefaultPath)
+	}
+	if got := CertPath(h); got != "/etc/letsencrypt/live/isdf.spacequests.io/fullchain.pem" {
 		t.Errorf("CertPath = %q", got)
 	}
 }

@@ -10,29 +10,36 @@ import (
 	"strings"
 )
 
-const usage = `Berth deploys trusted Docker Compose projects from GitHub to this server.
+const usage = `Berth deploys trusted Docker Compose projects from GitHub to this server,
+each at its own HTTPS URL.
 
 On the server (run with sudo):
-  berth domain add <domain>               Register a domain whose wildcard record points here
-  berth create <name> <repo> <hostname>   Add a project; prints its deploy key
-  berth env <name> [...]                  Show or set .env values (see below)
-  berth deploy <name>                     Deploy or redeploy the main branch
-  berth status <name>                     Last deploy, health and .env names
-  berth logs <name>                       Last 200 lines of app output
-  berth list                              All projects and registered domains
-  berth remove <name>                     Stop and remove a project and its site; keeps volumes
-  berth setup                             Set up or repair Berth itself
+  berth deploy <owner/repo>           Deploy: add a deployment or update one
+  berth deploy <url>                  Update the deployment at that URL
+  berth list                          All deployments
+  berth status <target>               Last deploy, health and .env names
+  berth logs <target>                 Last 200 lines of app output
+  berth env <target> [...]            Show or set .env values (see below)
+  berth remove <target>               Delete a deployment and its data
+  berth config [set <name> <value>]   Show or change default_domain and projects_dir
+  berth setup                         Set up or repair Berth itself
+
+A <target> is a URL such as shop.example.com, or a repo such as you/shop.
 
 Anywhere:
-  berth check [dir]                       Check a repo against the repo rules
+  berth check [dir]                   Check a repo against the repo rules
   berth version
 
+Options for deploy:
+  --url <url>        The deployment to update, or the URL of a new one
+  --branch <branch>  The branch of a new deployment; the default is main
+
 Setting .env values:
-  berth env <name>                        List the names that are set and missing
-  berth env <name> KEY                    Ask for the value without showing it
-  berth env <name> KEY=VALUE              Set it directly (stays in shell history)
-  berth env <name> --generate KEY         Store a new random secret
-  berth env <name> --unset KEY            Remove a value
+  berth env <target>                  List the names that are set and missing
+  berth env <target> KEY              Ask for the value without showing it
+  berth env <target> KEY=VALUE        Set it directly (stays in shell history)
+  berth env <target> --generate KEY   Store a new random secret
+  berth env <target> --unset KEY      Remove a value
 Changes apply at the next deploy. Values are never shown again.
 `
 
@@ -54,10 +61,8 @@ func Main(args []string, version string) int {
 		fmt.Println("berth", version)
 	case "check":
 		err = cmdCheck(args)
-	case "domain":
-		err = cmdDomain(args)
-	case "create":
-		err = cmdCreate(args)
+	case "config":
+		err = cmdConfig(args)
 	case "env":
 		err = cmdEnv(args)
 	case "deploy":

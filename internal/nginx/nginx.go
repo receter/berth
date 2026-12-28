@@ -24,7 +24,7 @@ import (
 const (
 	confDir = "/etc/nginx/conf.d"
 	// DefaultPath holds the servers that drop requests for unknown names.
-	// Project files are named berth-<name>.conf, so this cannot clash.
+	// Deployment files are named berth-<hostname>.conf, so this cannot clash.
 	DefaultPath = confDir + "/berth.conf"
 	// AcmeDir is where Certbot puts Let's Encrypt challenge files. nginx
 	// must be able to read it.
@@ -32,9 +32,9 @@ const (
 	certDir = "/etc/letsencrypt/live"
 )
 
-// SitePath is the config file of a project.
-func SitePath(name ids.Name) string {
-	return filepath.Join(confDir, "berth-"+name.String()+".conf")
+// SitePath is the config file of a deployment.
+func SitePath(host ids.Hostname) string {
+	return filepath.Join(confDir, "berth-"+host.String()+".conf")
 }
 
 // CertPath is where Certbot keeps the certificate of a hostname.
@@ -44,7 +44,7 @@ func CertPath(host ids.Hostname) string {
 
 const header = "# Managed by Berth. Changes are overwritten at the next deploy.\n"
 
-// ChallengeSite is the config of a project before it has a certificate: it
+// ChallengeSite is the config of a deployment before it has a certificate: it
 // serves the Let's Encrypt challenge over HTTP and nothing else.
 func ChallengeSite(host ids.Hostname) string {
 	return header + `server {
@@ -62,7 +62,7 @@ func ChallengeSite(host ids.Hostname) string {
 `
 }
 
-// Site is the config of a project with a certificate. It forwards traffic to
+// Site is the config of a deployment with a certificate. It forwards traffic to
 // the app on 127.0.0.1, not localhost: that name can resolve to IPv6, where
 // the app is not listening.
 func Site(host ids.Hostname, port int) string {
@@ -107,7 +107,7 @@ server {
 `
 }
 
-// Default is the config that drops requests for names without a project.
+// Default is the config that drops requests for names without a deployment.
 // The wildcard DNS record sends every subdomain here, so without it an
 // unknown name would be answered by whichever site nginx lists first.
 //
@@ -126,7 +126,7 @@ func Default(port80 bool) string {
 
 `
 	}
-	// The same options as in the project files: nginx warns when two servers
+	// The same options as in the deployment files: nginx warns when two servers
 	// describe one port differently.
 	return s + `server {
     listen 443 ssl http2 default_server;

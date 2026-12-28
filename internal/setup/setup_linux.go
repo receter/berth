@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ WantedBy=multi-user.target
 // the config file, projects and running apps are left alone.
 //
 // It asks no questions, so it also works when the installer is piped into a
-// shell. The berth user and the MCP server arrive in stage 4.
+// shell. The berth-mcp user and the MCP server arrive in stage 4.
 func Run(out io.Writer, version string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("setup needs root: run it with sudo")
@@ -53,7 +54,7 @@ func Run(out io.Writer, version string) error {
 		return fmt.Errorf("berth must be installed as %s before setup; install.sh does that", config.Binary)
 	}
 	var missing []string
-	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "userdel", "systemctl", "nginx", "certbot"} {
+	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "systemctl", "nginx", "certbot"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			missing = append(missing, tool)
 		}
@@ -78,6 +79,14 @@ func Run(out io.Writer, version string) error {
 	cfg, err := config.Load(config.Path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", config.Path, err)
+	}
+	// berth-git fetches code and owns the checkouts. It cannot log in and
+	// has no home folder.
+	if _, err := user.Lookup(config.GitUser); err != nil {
+		if err := command("useradd", "--system", "--user-group", "--no-create-home",
+			"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", config.GitUser); err != nil {
+			return err
+		}
 	}
 	if err := makeDir(cfg.ProjectsDir); err != nil {
 		return err
@@ -107,10 +116,15 @@ func Run(out io.Writer, version string) error {
   Config    %s
   Projects  %s
 %s
-Create a DNS record for *.<domain> that points to this server, then:
+The provider's firewall should allow TCP 22, 80 and 443 and nothing else.
 
-  sudo berth domain add <domain>
-  sudo berth create <name> git@github.com:<owner>/<repo>.git <name>.<domain>
+To deploy a repo, point a DNS record for its URL to this server, then:
+
+  sudo berth deploy <owner/repo>
+
+To have URLs suggested, set the domain you use most:
+
+  sudo berth config set default_domain <domain>
 `, version, unitName, config.Path, cfg.ProjectsDir, nginxNote)
 	return nil
 }

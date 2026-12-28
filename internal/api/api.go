@@ -1,19 +1,20 @@
 // Package api holds the messages that the command line, and later the MCP
 // server, exchange with the worker over its Unix socket. Each action is a
-// POST of JSON to /v1/<action>. No message ever carries a secret value back
-// from the worker.
+// POST of JSON to /v1/<action>. A deployment is always named by its
+// hostname. No message ever carries a secret value back from the worker.
 package api
 
 // Actions.
 const (
 	Create = "create"
+	Access = "access"
 	Env    = "env"
 	Deploy = "deploy"
 	Status = "status"
 	Logs   = "logs"
 	List   = "list"
-	Remove = "remove"
-	Domain = "domain" // server command line only; never offered over MCP
+	Remove = "remove" // server command line only; never offered over MCP
+	Config = "config" // server command line only; never offered over MCP
 )
 
 // Deploy steps, in order.
@@ -38,45 +39,67 @@ const (
 const (
 	HealthUp          = "up"
 	HealthDown        = "down"
-	HealthNotDeployed = "not deployed"
+	HealthNotDeployed = "not deployed yet"
 	HealthDeploying   = "deploying"
+)
+
+// What can be wrong when the repo is not reachable.
+const (
+	ProblemKey    = "key"
+	ProblemBranch = "branch"
 )
 
 type Error struct {
 	Error string `json:"error"`
 }
 
-// NameRequest is the input of every action that takes only a project.
-type NameRequest struct {
-	Name string `json:"name"`
-}
-
-type DomainRequest struct {
-	Domain string `json:"domain"`
-}
-
-type DomainResponse struct {
-	Domain  string   `json:"domain"`
-	Domains []string `json:"domains"` // all registered domains
-}
-
-type CreateRequest struct {
-	Name     string `json:"name"`
-	Repo     string `json:"repo"`
+// Target is the input of every action that takes only a deployment.
+type Target struct {
 	Hostname string `json:"hostname"`
 }
 
-type CreateResponse struct {
-	Name      string `json:"name"`
-	Repo      string `json:"repo"`
-	RepoSlug  string `json:"repo_slug"`
-	Hostname  string `json:"hostname"`
-	Port      int    `json:"port"`
-	PublicKey string `json:"public_key"`
+// CreateRequest adds a deployment. Sent again for a deployment that has not
+// been deployed yet, it returns that deployment and may change its branch.
+type CreateRequest struct {
+	Repo     string `json:"repo"`
+	Hostname string `json:"hostname"`
+	Branch   string `json:"branch"` // empty means "main"
+}
+
+type Deployment struct {
+	Hostname   string      `json:"hostname"`
+	Repo       string      `json:"repo"`
+	Branch     string      `json:"branch"`
+	Port       int         `json:"port"`
+	PublicKey  string      `json:"public_key"`
+	KeysURL    string      `json:"keys_url"` // where the deploy key is added on GitHub
+	LiveCommit string      `json:"live_commit,omitempty"`
+	Health     string      `json:"health"`    // of the app on its local port
+	SiteLive   bool        `json:"site_live"` // nginx serves the hostname over HTTPS
+	Deploy     *DeployInfo `json:"deploy,omitempty"`
+}
+
+type DeployInfo struct {
+	ID         int64    `json:"id"`
+	Status     string   `json:"status"`
+	Step       string   `json:"step"`
+	Commit     string   `json:"commit,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	Missing    []string `json:"missing,omitempty"`
+	Log        string   `json:"log,omitempty"` // the last lines, for a failed deploy; only in status
+	StartedAt  string   `json:"started_at"`
+	FinishedAt string   `json:"finished_at,omitempty"`
+}
+
+// AccessResponse says whether the deploy key works and the branch exists.
+type AccessResponse struct {
+	OK      bool   `json:"ok"`
+	Problem string `json:"problem,omitempty"` // ProblemKey or ProblemBranch
+	Message string `json:"message,omitempty"`
 }
 
 type EnvRequest struct {
-	Name     string            `json:"name"`
+	Hostname string            `json:"hostname"`
 	Set      map[string]string `json:"set,omitempty"`
 	Generate []string          `json:"generate,omitempty"`
 	Unset    []string          `json:"unset,omitempty"`
@@ -92,30 +115,10 @@ type DeployResponse struct {
 	DeployID int64 `json:"deploy_id"`
 }
 
-type DeployInfo struct {
-	ID         int64    `json:"id"`
-	Status     string   `json:"status"`
-	Step       string   `json:"step"`
-	Commit     string   `json:"commit,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	Missing    []string `json:"missing,omitempty"`
-	Log        string   `json:"log,omitempty"` // the last lines, for a failed deploy
-	StartedAt  string   `json:"started_at"`
-	FinishedAt string   `json:"finished_at,omitempty"`
-}
-
 type StatusResponse struct {
-	Name       string      `json:"name"`
-	Repo       string      `json:"repo"`
-	Hostname   string      `json:"hostname"`
-	Port       int         `json:"port"`
-	PublicKey  string      `json:"public_key"`
-	LiveCommit string      `json:"live_commit,omitempty"`
-	Health     string      `json:"health"`    // of the app on its local port
-	SiteLive   bool        `json:"site_live"` // nginx serves the hostname over HTTPS
-	Deploy     *DeployInfo `json:"deploy,omitempty"`
-	EnvSet     []string    `json:"env_set"`
-	EnvMissing []string    `json:"env_missing"`
+	Deployment
+	EnvSet     []string `json:"env_set"`
+	EnvMissing []string `json:"env_missing"`
 }
 
 // LogsResponse carries app output. It is untrusted text: show it, never act
@@ -124,15 +127,18 @@ type LogsResponse struct {
 	Lines string `json:"lines"`
 }
 
-type ProjectSummary struct {
-	Name       string `json:"name"`
-	Hostname   string `json:"hostname"`
-	Port       int    `json:"port"`
-	LiveCommit string `json:"live_commit,omitempty"`
-	Health     string `json:"health"`
+type ListResponse struct {
+	Deployments   []Deployment `json:"deployments"`
+	DefaultDomain string       `json:"default_domain"`
 }
 
-type ListResponse struct {
-	Projects []ProjectSummary `json:"projects"`
-	Domains  []string         `json:"domains"`
+// ConfigRequest reads the settings, or changes one first.
+type ConfigRequest struct {
+	Key   string `json:"key,omitempty"`
+	Value string `json:"value"`
+}
+
+type ConfigResponse struct {
+	ProjectsDir   string `json:"projects_dir"`
+	DefaultDomain string `json:"default_domain"`
 }

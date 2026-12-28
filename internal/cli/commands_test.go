@@ -1,0 +1,89 @@
+package cli
+
+import (
+	"testing"
+	"time"
+
+	"github.com/receter/berth/internal/api"
+)
+
+func TestTargets(t *testing.T) {
+	for in, want := range map[string]string{
+		"isdf.spacequests.io":          "isdf.spacequests.io",
+		"https://isdf.spacequests.io/": "isdf.spacequests.io",
+		"http://isdf.spacequests.io":   "isdf.spacequests.io",
+		"  isdf.spacequests.io\n":      "isdf.spacequests.io",
+		"https://ISDF.SpaceQuests.io/": "isdf.spacequests.io",
+	} {
+		if got := normalizeURL(in); got != want {
+			t.Errorf("normalizeURL(%q) = %q", in, got)
+		}
+		if isRepo(in) {
+			t.Errorf("%q was taken for a repo", in)
+		}
+	}
+	if !isRepo("receter/isdf") {
+		t.Error("receter/isdf was not taken for a repo")
+	}
+}
+
+func TestSuggestURL(t *testing.T) {
+	list := api.ListResponse{
+		DefaultDomain: "spacequests.io",
+		Deployments:   []api.Deployment{{Hostname: "taken.spacequests.io"}},
+	}
+	for repo, want := range map[string]string{
+		"receter/isdf":       "isdf.spacequests.io",
+		"receter/My_App.web": "my-app-web.spacequests.io",
+		"receter/taken":      "", // in use
+		"receter/.github":    "github.spacequests.io",
+		"no-slash":           "",
+	} {
+		if got := suggestURL(repo, list); got != want {
+			t.Errorf("suggestURL(%q) = %q, want %q", repo, got, want)
+		}
+	}
+	if got := suggestURL("receter/isdf", api.ListResponse{}); got != "" {
+		t.Errorf("a URL was suggested without a default domain: %q", got)
+	}
+}
+
+func TestAgoAndLastDeployed(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for offset, want := range map[time.Duration]string{
+		10 * time.Second: "just now",
+		time.Minute:      "1 minute ago",
+		59 * time.Minute: "59 minutes ago",
+		time.Hour:        "1 hour ago",
+		47 * time.Hour:   "1 day ago",
+		49 * time.Hour:   "2 days ago",
+	} {
+		if got := ago(now.Add(-offset).Format(time.RFC3339), now); got != want {
+			t.Errorf("ago(%v) = %q, want %q", offset, got, want)
+		}
+	}
+	if got := ago("nonsense", now); got != "at an unknown time" {
+		t.Errorf("ago(nonsense) = %q", got)
+	}
+	if got := lastDeployed(api.Deployment{}); got != "not deployed yet" {
+		t.Errorf("lastDeployed of a new deployment = %q", got)
+	}
+	running := api.Deployment{LiveCommit: "abc", Deploy: &api.DeployInfo{Status: api.DeployRunning}}
+	if got := lastDeployed(running); got != "deploying now" {
+		t.Errorf("lastDeployed while deploying = %q", got)
+	}
+}
+
+func TestFindAndOfRepo(t *testing.T) {
+	all := []api.Deployment{
+		{Hostname: "a.example.com", Repo: "o/app"},
+		{Hostname: "b.example.com", Repo: "o/other"},
+		{Hostname: "c.example.com", Repo: "O/App"},
+	}
+	if got := ofRepo(all, "o/app"); len(got) != 2 {
+		t.Errorf("ofRepo = %v; GitHub repo names ignore case", hostnames(got))
+	}
+	if find(all, "b.example.com") == nil || find(all, "x.example.com") != nil {
+		t.Error("find is wrong")
+	}
+}

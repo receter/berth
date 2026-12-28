@@ -33,9 +33,9 @@ main() {
 
   # 2. Install what is missing. Docker comes from Ubuntu's own packages, so
   # no extra package source is added. A Docker that is already installed is
-  # left as it is, and so is an nginx with its sites. WireGuard joins this
-  # list with the feature that needs it.
+  # left as it is, and so is an nginx with its sites.
   packages=()
+  nginx_is_new=""
   if ! command -v docker >/dev/null; then
     packages+=(docker.io docker-compose-v2 docker-buildx)
   else
@@ -44,7 +44,10 @@ main() {
     docker buildx version >/dev/null 2>&1 ||
       fail "Docker is installed without the Buildx plugin; install it, then run this again"
   fi
-  command -v nginx >/dev/null || packages+=(nginx)
+  if ! command -v nginx >/dev/null; then
+    packages+=(nginx)
+    nginx_is_new="yes"
+  fi
   command -v certbot >/dev/null || packages+=(certbot)
   command -v git >/dev/null || packages+=(git)
   command -v ssh-keygen >/dev/null || packages+=(openssh-client)
@@ -56,6 +59,12 @@ main() {
     apt-get install --yes --quiet "${packages[@]}"
   fi
   systemctl enable --now --quiet docker
+  # Ubuntu enables a welcome page with nginx that answers every hostname on
+  # port 80. If nginx was installed just now, that page is nobody's site, and
+  # removing it lets Berth drop requests for unknown hostnames instead.
+  if [ -n "$nginx_is_new" ]; then
+    rm -f /etc/nginx/sites-enabled/default
+  fi
 
   # 3. Get the binary and check it.
   tmp="$(mktemp -d)"

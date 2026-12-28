@@ -22,7 +22,6 @@ import (
 
 	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/envfile"
-	"github.com/receter/berth/internal/ids"
 )
 
 // Every command gets a fixed environment, so nothing from the worker's own
@@ -31,27 +30,28 @@ import (
 const pathEnv = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // sshCommand is how git reaches GitHub. Git hands this string to a shell, so
-// it is a constant: no project name, path or other input is ever added to
-// it. ssh accepts only the host keys pinned by "berth setup", and finds the
-// deploy key itself, as ~/.ssh/id_ed25519 of the deploy user.
-const sshCommand = "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" +
+// it is a constant: no hostname, path or other input is ever added to it.
+// The shell reads the path of the deploy key from an environment variable
+// that gitCmd sets. ssh accepts only the host keys pinned by "berth setup".
+const sshCommand = `ssh -F /dev/null -i "$BERTH_DEPLOY_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes` +
 	" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" +
 	" -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=" + config.KnownHosts
 
-// deployUser is the uid and gid of a project's "<name>-deploy" user.
-type deployUser struct{ uid, gid uint32 }
+// gitUser is the uid and gid of berth-git, which fetches code and owns the
+// checkouts.
+type gitUser struct{ uid, gid uint32 }
 
-func lookupDeployUser(name ids.Name) (deployUser, error) {
-	u, err := user.Lookup(name.DeployUser())
+func lookupGitUser() (gitUser, error) {
+	u, err := user.Lookup(config.GitUser)
 	if err != nil {
-		return deployUser{}, err
+		return gitUser{}, fmt.Errorf("the system user %s is missing; run \"sudo berth setup\"", config.GitUser)
 	}
 	uid, err1 := strconv.ParseUint(u.Uid, 10, 32)
 	gid, err2 := strconv.ParseUint(u.Gid, 10, 32)
 	if err1 != nil || err2 != nil || uid == 0 {
-		return deployUser{}, fmt.Errorf("unexpected ids for user %s", name.DeployUser())
+		return gitUser{}, fmt.Errorf("unexpected ids for user %s", config.GitUser)
 	}
-	return deployUser{uint32(uid), uint32(gid)}, nil
+	return gitUser{uint32(uid), uint32(gid)}, nil
 }
 
 // rootCmd prepares a command that runs as root. Arguments are passed as they
@@ -66,7 +66,7 @@ func rootCmd(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 		// the app on a redeploy that changed nothing.
 		"BUILDX_NO_DEFAULT_ATTESTATIONS=1",
 		// Buildx would otherwise run git as root in the checkout, which
-		// belongs to the deploy user. Git refuses, and the build log gets a
+		// belongs to berth-git. Git refuses, and the build log gets a
 		// warning about it.
 		"BUILDX_GIT_INFO=false",
 	}
@@ -77,11 +77,15 @@ func rootCmd(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// userCmd prepares a command that runs as a deploy user, with no extra
-// groups. home is the project folder.
-func userCmd(ctx context.Context, u deployUser, home, dir, name string, args ...string) *exec.Cmd {
-	cmd := rootCmd(ctx, dir, name, args...)
-	cmd.Env = []string{pathEnv, "HOME=" + home, "LC_ALL=C.UTF-8", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=" + sshCommand}
+// gitCmd prepares a git command that runs in a deployment's checkout as
+// berth-git, with no extra groups.
+func gitCmd(ctx context.Context, u gitUser, deploymentDir string, args ...string) *exec.Cmd {
+	cmd := rootCmd(ctx, repoDir(deploymentDir), "git", args...)
+	cmd.Env = []string{
+		pathEnv, "HOME=/nonexistent", "LC_ALL=C.UTF-8", "GIT_TERMINAL_PROMPT=0",
+		"GIT_SSH_COMMAND=" + sshCommand,
+		"BERTH_DEPLOY_KEY=" + keyPath(deploymentDir),
+	}
 	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: u.uid, Gid: u.gid}
 	return cmd
 }
@@ -173,10 +177,12 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// The deploy user owns the project folder, so root reaches into it only
+// berth-git owns the checkout, so root reaches into a deployment folder only
 // through os.Root, which refuses any path or symlink that leads outside.
 
-func repoDir(projectDir string) string { return filepath.Join(projectDir, "repo") }
+func repoDir(deploymentDir string) string { return filepath.Join(deploymentDir, "repo") }
+
+func keyPath(deploymentDir string) string { return filepath.Join(deploymentDir, "deploy_key") }
 
 // readRepoFile reads a file from the checkout, or returns nil if there is
 // none.
@@ -201,7 +207,7 @@ func readRepoFile(projectDir, name string) ([]byte, error) {
 // root, change it.
 var envOwner uint32 = 0
 
-// The two files with secrets in a project folder. Both belong to root and
+// The two files with secrets in a deployment folder. Both belong to root and
 // are readable by root only.
 const (
 	// envPath is the .env that Compose reads at the next deploy.
@@ -221,7 +227,7 @@ func writeEnv(projectDir string, vars map[string]string) error {
 	return writeEnvFile(projectDir, envPath, vars)
 }
 
-// logMasker masks everything the project's containers may know: the values
+// logMasker masks everything the deployment's containers may know: the values
 // in .env and the ones they were started with.
 func logMasker(projectDir string) (*envfile.Masker, error) {
 	current, err := readEnv(projectDir)
