@@ -15,6 +15,7 @@ const (
 	List   = "list"
 	Remove = "remove" // server command line only; never offered over MCP
 	Config = "config" // server command line only; never offered over MCP
+	McpKey = "mcpkey" // server command line only; never offered over MCP
 )
 
 // Deploy steps, in order.
@@ -136,6 +137,23 @@ type ListResponse struct {
 type ConfigRequest struct {
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value"`
+}
+
+// McpKeyRequest lists the SSH keys that may start the MCP server, after
+// adding or removing one if asked to.
+type McpKeyRequest struct {
+	Add    string `json:"add,omitempty"`    // a public key, as in an id_ed25519.pub file
+	Remove int    `json:"remove,omitempty"` // the number of a key in the list, from 1
+}
+
+type McpKeyResponse struct {
+	Keys []McpKeyInfo `json:"keys"`
+}
+
+type McpKeyInfo struct {
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	Comment     string `json:"comment"`
 }
 
 type ConfigResponse struct {

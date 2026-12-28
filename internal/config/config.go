@@ -22,6 +22,12 @@ const (
 	Binary     = "/usr/local/bin/berth"
 	// GitUser fetches code and owns the checkouts.
 	GitUser = "berth-git"
+	// McpUser runs the MCP server when an agent connects over SSH. Its home
+	// and the list of keys that may connect belong to root, so the user
+	// cannot change them.
+	McpUser           = "berth-mcp"
+	McpHome           = "/var/lib/berth/mcp-home"
+	McpAuthorizedKeys = McpHome + "/.ssh/authorized_keys"
 )
 
 // Default is the content of a new config file.

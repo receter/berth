@@ -22,6 +22,7 @@ On the server (run with sudo):
   berth env <target> [...]            Show or set .env values (see below)
   berth remove <target>               Delete a deployment and its data
   berth config [set <name> <value>]   Show or change default_domain and projects_dir
+  berth mcp-key [add <key> | remove <n>]  Show or change which SSH keys an agent may connect with
   berth setup                         Set up or repair Berth itself
 
 A <target> is a URL such as shop.example.com, or a repo such as you/shop.
@@ -63,6 +64,11 @@ func Main(args []string, version string) int {
 		err = cmdCheck(args)
 	case "config":
 		err = cmdConfig(args)
+	case "mcp-key":
+		err = cmdMcpKey(args)
+	case "mcp":
+		// Started by SSH for an agent, not typed by a person.
+		err = runMcp(version)
 	case "env":
 		err = cmdEnv(args)
 	case "deploy":

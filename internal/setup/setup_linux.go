@@ -80,6 +80,25 @@ func Run(out io.Writer, version string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", config.Path, err)
 	}
+	// berth-mcp runs the MCP server when an agent connects over SSH. It needs
+	// a shell for sshd to start that command with, but every key in its
+	// list is restricted to it. The home folder and the list belong to root,
+	// so the user cannot change them. The password field "*" means no
+	// password works, while keys still do.
+	if _, err := user.Lookup(config.McpUser); err != nil {
+		if err := command("useradd", "--system", "--user-group", "--no-create-home",
+			"--home-dir", config.McpHome, "--shell", "/bin/sh", "--password", "*", config.McpUser); err != nil {
+			return err
+		}
+	}
+	if err := makeDir(filepath.Dir(config.McpAuthorizedKeys)); err != nil {
+		return err
+	}
+	if _, err := os.Stat(config.McpAuthorizedKeys); errors.Is(err, fs.ErrNotExist) {
+		if err := writeFile(config.McpAuthorizedKeys, "# Managed by Berth. Change this list with \"berth mcp-key\", not by hand.\n"); err != nil {
+			return err
+		}
+	}
 	// berth-git fetches code and owns the checkouts. It cannot log in and
 	// has no home folder.
 	if _, err := user.Lookup(config.GitUser); err != nil {
@@ -110,6 +129,10 @@ func Run(out io.Writer, version string) error {
 		return err
 	}
 
+	address := "<this server>"
+	if public := config.PublicAddresses(); len(public) > 0 {
+		address = public[0]
+	}
 	fmt.Fprintf(out, `Berth %s is set up and the worker is running.
 
   Service   %s
@@ -125,7 +148,18 @@ To deploy a repo, point a DNS record for its URL to this server, then:
 To have URLs suggested, set the domain you use most:
 
   sudo berth config set default_domain <domain>
-`, version, unitName, config.Path, cfg.ProjectsDir, nginxNote)
+
+To let an agent such as Claude Code deploy, make a key for it on your dev
+machine, allow that key here, then connect:
+
+  ssh-keygen -t ed25519 -N "" -C berth-mcp -f ~/.ssh/berth_mcp      (dev machine)
+  sudo berth mcp-key add '<the line in ~/.ssh/berth_mcp.pub>'       (here)
+  claude mcp add --scope user berth -- ssh -T -i ~/.ssh/berth_mcp -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new %s@%s      (dev machine)
+
+The last option lets the first connection trust this server's host key without
+a question, which an agent could not answer. Later changes of that key are
+still refused.
+`, version, unitName, config.Path, cfg.ProjectsDir, nginxNote, config.McpUser, address)
 	return nil
 }
 

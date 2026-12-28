@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/client"
 	"github.com/receter/berth/internal/ids"
 )
 
@@ -29,7 +30,7 @@ func isRepo(target string) bool {
 }
 
 func listDeployments() (api.ListResponse, error) {
-	return call[api.ListResponse](api.List, struct{}{})
+	return client.Call[api.ListResponse](api.List, struct{}{})
 }
 
 func ofRepo(all []api.Deployment, repo string) []api.Deployment {
@@ -305,7 +306,7 @@ func deployNew(repo, url, branch string, list api.ListResponse) error {
 				branch = "main"
 			}
 		}
-		d, err := call[api.Deployment](api.Create, api.CreateRequest{Repo: repo, Hostname: url, Branch: branch})
+		d, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: repo, Hostname: url, Branch: branch})
 		if err == nil {
 			showKey(d)
 			if _, err := ask("  "); err != nil {
@@ -331,7 +332,7 @@ func showKey(d api.Deployment) {
 // branch instead of seeing the deploy fail.
 func deployExisting(d api.Deployment, branch string, interactive bool) error {
 	if d.LiveCommit == "" && branch != "" && branch != d.Branch {
-		updated, err := call[api.Deployment](api.Create, api.CreateRequest{Repo: d.Repo, Hostname: d.Hostname, Branch: branch})
+		updated, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: d.Repo, Hostname: d.Hostname, Branch: branch})
 		if err != nil {
 			return err
 		}
@@ -349,7 +350,7 @@ func deployExisting(d api.Deployment, branch string, interactive bool) error {
 // ensureAccess waits until the deploy key works and the branch exists.
 func ensureAccess(d api.Deployment) (api.Deployment, error) {
 	for {
-		access, err := call[api.AccessResponse](api.Access, api.Target{Hostname: d.Hostname})
+		access, err := client.Call[api.AccessResponse](api.Access, api.Target{Hostname: d.Hostname})
 		if err != nil || access.OK {
 			return d, err
 		}
@@ -362,7 +363,7 @@ func ensureAccess(d api.Deployment) (api.Deployment, error) {
 			if answer == "" {
 				continue
 			}
-			updated, err := call[api.Deployment](api.Create, api.CreateRequest{Repo: d.Repo, Hostname: d.Hostname, Branch: answer})
+			updated, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: d.Repo, Hostname: d.Hostname, Branch: answer})
 			if err != nil {
 				fmt.Printf("  %s\n", capitalize(sanitize(err.Error())))
 				continue
@@ -391,7 +392,7 @@ var steps = []struct{ name, text string }{
 // asks for missing .env values and carries on.
 func runDeploy(hostname string, interactive bool) error {
 	for attempt := 1; ; attempt++ {
-		started, err := call[api.DeployResponse](api.Deploy, api.Target{Hostname: hostname})
+		started, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: hostname})
 		if err != nil {
 			return err
 		}
@@ -426,7 +427,7 @@ func runDeploy(hostname string, interactive bool) error {
 func follow(hostname string, id int64) (api.StatusResponse, error) {
 	printed := 0
 	for {
-		st, err := call[api.StatusResponse](api.Status, api.Target{Hostname: hostname})
+		st, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: hostname})
 		if err != nil {
 			return st, err
 		}
@@ -465,7 +466,7 @@ func askMissing(hostname string, missing []string) error {
 			req.Set[key] = value
 		}
 	}
-	_, err := call[api.EnvResponse](api.Env, req)
+	_, err := client.Call[api.EnvResponse](api.Env, req)
 	return err
 }
 
@@ -532,7 +533,7 @@ func cmdEnv(args []string) error {
 		req.Set[key] = value
 	}
 	changed := len(req.Set)+len(req.Generate)+len(req.Unset) > 0
-	r, err := call[api.EnvResponse](api.Env, req)
+	r, err := client.Call[api.EnvResponse](api.Env, req)
 	if err != nil {
 		return err
 	}
@@ -565,7 +566,7 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := call[api.StatusResponse](api.Status, api.Target{Hostname: d.Hostname})
+	st, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: d.Hostname})
 	if err != nil {
 		return err
 	}
@@ -614,7 +615,7 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := call[api.LogsResponse](api.Logs, api.Target{Hostname: d.Hostname})
+	r, err := client.Call[api.LogsResponse](api.Logs, api.Target{Hostname: d.Hostname})
 	if err != nil {
 		return err
 	}
@@ -685,7 +686,7 @@ None of this can be brought back. Type the URL to confirm: `, d.Hostname)
 			return errors.New("not confirmed; nothing was removed")
 		}
 	}
-	if _, err := call[struct{}](api.Remove, api.Target{Hostname: d.Hostname}); err != nil {
+	if _, err := client.Call[struct{}](api.Remove, api.Target{Hostname: d.Hostname}); err != nil {
 		return err
 	}
 	fmt.Printf("Removed %s and its data.\nIts deploy key is still listed at %s and can be deleted there.\n", d.Hostname, d.KeysURL)
@@ -702,7 +703,7 @@ func cmdConfig(args []string) error {
 	default:
 		return usageError(use)
 	}
-	r, err := call[api.ConfigResponse](api.Config, req)
+	r, err := client.Call[api.ConfigResponse](api.Config, req)
 	if err != nil {
 		return err
 	}
@@ -712,4 +713,37 @@ func cmdConfig(args []string) error {
 	}
 	fmt.Printf("default_domain  %s\nprojects_dir    %s\n", domain, r.ProjectsDir)
 	return nil
+}
+
+func cmdMcpKey(args []string) error {
+	const use = "berth mcp-key\n       berth mcp-key add '<public key>'\n       berth mcp-key remove <number>"
+	var req api.McpKeyRequest
+	switch {
+	case len(args) == 0 || (len(args) == 1 && args[0] == "list"):
+	case len(args) >= 2 && args[0] == "add":
+		// The key is three words; accept it quoted or not.
+		req.Add = strings.Join(args[1:], " ")
+	case len(args) == 2 && args[0] == "remove":
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 1 {
+			return usageError(use)
+		}
+		req.Remove = n
+	default:
+		return usageError(use)
+	}
+	r, err := client.Call[api.McpKeyResponse](api.McpKey, req)
+	if err != nil {
+		return err
+	}
+	if len(r.Keys) == 0 {
+		fmt.Println("No SSH key may connect as an agent yet. Add one with: sudo berth mcp-key add '<public key>'")
+		return nil
+	}
+	fmt.Println("SSH keys that may start the MCP server, and nothing else:")
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	for i, k := range r.Keys {
+		fmt.Fprintf(w, "  %d)\t%s\t%s\t%s\n", i+1, k.Type, k.Fingerprint, k.Comment)
+	}
+	return w.Flush()
 }

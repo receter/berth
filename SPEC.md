@@ -81,7 +81,7 @@ A deployment’s data therefore belongs to its URL. A deployment at a new URL st
 
 nginx configs stay in `/etc/nginx`. nginx loads them with root privileges, so they don’t belong in a folder owned by a less privileged user. The tool can regenerate them at any time from its state file.
 
-The only Go dependency is the official MCP Go SDK. State is a JSON file, because the data is small and only the worker writes it.
+The only direct Go dependency is the official MCP Go SDK, and only the Linux binary contains it. State is a JSON file, because the data is small and only the worker writes it.
 
 ## Repo rules
 
@@ -146,6 +146,7 @@ One command, `berth deploy`, handles both the first deploy and every update. The
 | List deployments | `berth list` | `list_deployments` | Repo, URL, branch, commit and health |
 | Remove a deployment | `berth remove <target>` | None | After a warning, deletes the app, its site and certificate, its data and its secrets |
 | Change a setting | `berth config set default_domain <domain>` | None | The new value |
+| Allow an agent’s SSH key | `berth mcp-key add <public key>` | None | The keys that may start the MCP server |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
 

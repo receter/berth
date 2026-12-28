@@ -17,9 +17,16 @@ import (
 	"github.com/receter/berth/internal/state"
 )
 
-// server starts a worker with empty state and its own config file. Every
-// request in this file is refused before the worker would touch the system.
+// server starts a worker with empty state and its own config file, and
+// treats every request as coming from the command line. Every request in
+// this file is refused before the worker would touch the system.
 func server(t *testing.T) (*httptest.Server, *Worker) {
+	t.Helper()
+	return serverFor(t, &caller{source: "cli", admin: true})
+}
+
+// serverFor does the same for a given caller, or for an unknown one.
+func serverFor(t *testing.T, who *caller) (*httptest.Server, *Worker) {
 	t.Helper()
 	store, err := state.Open(t.TempDir())
 	if err != nil {
@@ -30,8 +37,17 @@ func server(t *testing.T) (*httptest.Server, *Worker) {
 	if err := os.WriteFile(configPath, []byte("projects_dir = \""+projects+"\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	w := &Worker{store: store, configPath: configPath, ctx: context.Background(), busy: map[string]bool{}}
-	srv := httptest.NewServer(w.routes())
+	w := &Worker{
+		store: store, configPath: configPath, ctx: context.Background(), busy: map[string]bool{},
+		keysPath: filepath.Join(t.TempDir(), ".ssh", "authorized_keys"),
+	}
+	routes := w.routes()
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if who != nil {
+			r = r.WithContext(withCaller(r.Context(), *who))
+		}
+		routes.ServeHTTP(rw, r)
+	}))
 	t.Cleanup(srv.Close)
 	return srv, w
 }
@@ -101,6 +117,54 @@ func TestConfigIsReadOnEveryRequest(t *testing.T) {
 	}
 	if _, body := post(t, srv, api.Config, `{}`); !strings.Contains(body, `"default_domain":"example.org"`) {
 		t.Errorf("config after an edit by hand: %s", body)
+	}
+}
+
+// The MCP server gets the actions an agent may use and no others. Someone
+// who is neither root nor berth-mcp gets nothing.
+func TestWhatEachCallerMayDo(t *testing.T) {
+	agent, _ := serverFor(t, &caller{source: "mcp"})
+	for _, action := range []string{api.Remove, api.Config, api.McpKey, api.Access} {
+		status, text := post(t, agent, action, `{"hostname": "a.example.com"}`)
+		if status != http.StatusForbidden || !strings.Contains(text, "only available on the server's command line") {
+			t.Errorf("an agent calling %s got %d %q; want 403", action, status, text)
+		}
+	}
+	// Allowed actions get past the gate and fail later, for lack of a deployment.
+	for _, action := range []string{api.Deploy, api.Status, api.Logs} {
+		if status, text := post(t, agent, action, `{"hostname": "a.example.com"}`); status != http.StatusBadRequest || !strings.Contains(text, "no deployment") {
+			t.Errorf("an agent calling %s got %d %q", action, status, text)
+		}
+	}
+	if status, _ := post(t, agent, api.List, `{}`); status != http.StatusOK {
+		t.Errorf("an agent calling list got %d", status)
+	}
+	if status, text := post(t, agent, api.Create, `{"repo": "bad", "hostname": "a.example.com"}`); status != http.StatusBadRequest || !strings.Contains(text, "invalid repo") {
+		t.Errorf("an agent calling create got %d %q", status, text)
+	}
+
+	stranger, _ := serverFor(t, nil)
+	for _, action := range []string{api.List, api.Status, api.Deploy, api.Remove, api.McpKey} {
+		if status, _ := post(t, stranger, action, `{}`); status != http.StatusForbidden {
+			t.Errorf("an unknown caller calling %s got %d; want 403", action, status)
+		}
+	}
+}
+
+func TestMcpKeysOverTheSocket(t *testing.T) {
+	srv, w := server(t)
+	if status, body := post(t, srv, api.McpKey, `{"add": "`+testKey+` laptop"}`); status != http.StatusOK || !strings.Contains(body, `"comment":"laptop"`) || !strings.Contains(body, "SHA256:") {
+		t.Fatalf("add: %d %s", status, body)
+	}
+	data, _ := os.ReadFile(w.keysPath)
+	if !strings.Contains(string(data), `restrict,command="/usr/local/bin/berth mcp" `+testKey) {
+		t.Errorf("authorized_keys:\n%s", data)
+	}
+	if status, text := post(t, srv, api.McpKey, `{"add": "command=\"/bin/sh\" `+testKey+`"}`); status != http.StatusBadRequest {
+		t.Errorf("a key with options: %d %s", status, text)
+	}
+	if status, body := post(t, srv, api.McpKey, `{"remove": 1}`); status != http.StatusOK || !strings.Contains(body, `"keys":[]`) {
+		t.Errorf("remove: %d %s", status, body)
 	}
 }
 

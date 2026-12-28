@@ -53,6 +53,8 @@ The worker runs as root, so these are not optional:
 | npm package `@receter/berth` wraps the Go binary | Our projects already use Node, so npm is the easiest install. Rewriting the checks in JavaScript would create a second set of rules that drifts. The plain name `berth` is taken on npm. |
 | The provider's firewall, not UFW | Docker publishes ports past UFW, so UFW would not protect them. One firewall also means each port is opened in one place. Decided 2026-12-27. |
 | MCP over SSH, not WireGuard | No VPN to set up, no token and no listening port. The key is restricted to starting the MCP server. SSH stays reachable. Decided 2026-12-28. |
+| `berth-mcp` has a shell, but a root-owned key list | sshd needs a shell to start the forced command. Every key in the list is written by Berth with `restrict,command="berth mcp"`, and the user cannot edit the list or its home folder. |
+| The official MCP SDK, although it brings eight indirect modules | The spec asks for it, and it keeps up with the protocol. A hand-written stdio server would be about 200 lines with no dependencies; reconsider if the SDK becomes a burden. |
 | State in a JSON file, not SQLite | The data is small and only the worker writes it. This removed the one large dependency. |
 | `remove` deletes the data too | Data belongs to a URL, so a removed deployment should leave nothing behind. It warns and asks for the URL first. |
 | A numbered list, not an arrow-key menu | No raw terminal handling, and still no default that Enter could pick by habit. |
@@ -110,7 +112,7 @@ server {
 
 - **Secrets before the first deploy.** The names come from `.env.example`, which needs a checkout. `deploy` therefore clones first, then asks for missing values in a terminal. Over MCP it stops and lists them.
 - **Default nginx site.** The installer removes Ubuntu's welcome site when it installed nginx itself. If nginx was there before, setup leaves its sites alone: Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80.
-- **Who is on the socket.** The worker must tell the command line (root) from the MCP server (`berth-mcp`) and offer the second only the MCP actions.
+- **Who is on the socket.** Settled in stage 4: the worker asks the kernel which user connected. Root is the command line and may do everything. `berth-mcp` is the MCP server and gets only the actions that have an MCP tool. Anyone else is refused.
 
 ## Moving an existing project to Berth
 

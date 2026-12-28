@@ -6,10 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"sort"
 	"strings"
 
+	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/nginx"
 )
 
@@ -61,21 +60,12 @@ func (d *deployRun) setupSite(ctx context.Context) error {
 	return install(nginx.Site(host, d.dep.Port))
 }
 
-// serverAddresses names the public addresses on this server's network
-// interfaces, for telling someone where DNS should point. Behind a
-// provider's NAT the server does not know its public address.
+// serverAddresses names this server for telling someone where DNS should
+// point.
 func serverAddresses() string {
-	var public []string
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.IsGlobalUnicast() && !ipnet.IP.IsPrivate() {
-				public = append(public, ipnet.IP.String())
-			}
-		}
-	}
+	public := config.PublicAddresses()
 	if len(public) == 0 {
 		return "this server's public IP address"
 	}
-	sort.Strings(public)
 	return "this server (" + strings.Join(public, ", ") + ")"
 }

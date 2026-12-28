@@ -1,4 +1,7 @@
-package cli
+// Package client sends actions to the worker over its Unix socket. The
+// command line and the MCP server both use it, so neither has a way to the
+// worker that the other lacks.
+package client
 
 import (
 	"bytes"
@@ -15,20 +18,23 @@ import (
 	"github.com/receter/berth/internal/config"
 )
 
-var workerClient = &http.Client{Transport: &http.Transport{
+// Socket is where the worker listens. Tests point it elsewhere.
+var Socket = config.Socket
+
+var httpClient = &http.Client{Transport: &http.Transport{
 	DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "unix", config.Socket)
+		return new(net.Dialer).DialContext(ctx, "unix", Socket)
 	},
 }}
 
-// call sends one action to the worker and decodes its answer.
-func call[Resp any](action string, req any) (Resp, error) {
+// Call sends one action to the worker and decodes its answer.
+func Call[Resp any](action string, req any) (Resp, error) {
 	var resp Resp
 	body, err := json.Marshal(req)
 	if err != nil {
 		return resp, err
 	}
-	r, err := workerClient.Post("http://berth/v1/"+action, "application/json", bytes.NewReader(body))
+	r, err := httpClient.Post("http://berth/v1/"+action, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return resp, explain(err)
 	}
