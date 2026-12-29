@@ -110,7 +110,7 @@ func TestTools(t *testing.T) {
 			t.Errorf("tool %s lacks a description or schema", tool.Name)
 		}
 	}
-	if got := strings.Join(names, " "); got != "create_deployment deploy list_deployments logs set_env status" {
+	if got := strings.Join(names, " "); got != "create_deployment deploy get_guide list_deployments logs set_env status" {
 		t.Errorf("tools = %q", got)
 	}
 
@@ -144,6 +144,19 @@ func TestTools(t *testing.T) {
 		t.Errorf("set_env = %s; the value must not come back", out)
 	}
 
+	// Guides come from the program itself, without asking the worker.
+	out, isErr = callTool(t, s, "get_guide", nil)
+	if isErr || !strings.Contains(out, `"stacks":["node-sqlite"]`) || !strings.Contains(out, "Repo rules") || strings.Contains(out, `"files"`) {
+		t.Errorf("get_guide = %s", out)
+	}
+	out, isErr = callTool(t, s, "get_guide", map[string]any{"stack": "node-sqlite"})
+	if isErr || !strings.Contains(out, `"path":".dockerignore"`) || !strings.Contains(out, `"path":"Dockerfile"`) || !strings.Contains(out, "# berth: node-sqlite v1") {
+		t.Errorf("get_guide node-sqlite = %s", out)
+	}
+	if out, isErr = callTool(t, s, "get_guide", map[string]any{"stack": "../general.md"}); !isErr || !strings.Contains(out, "node-sqlite") {
+		t.Errorf("get_guide for an unknown stack = %q, isError %v", out, isErr)
+	}
+
 	// A worker error becomes a tool error the agent can read.
 	out, isErr = callTool(t, s, "status", map[string]any{"url": "missing.example.com"})
 	if !isErr || !strings.Contains(out, "no deployment at missing.example.com") {
@@ -164,7 +177,7 @@ func TestTools(t *testing.T) {
 			t.Errorf("the worker was not asked %s; it got:\n%s", want, all)
 		}
 	}
-	if strings.Contains(all, "remove") || strings.Contains(all, "config") {
+	if strings.Contains(all, "remove") || strings.Contains(all, "config") || strings.Contains(all, "guide") {
 		t.Errorf("the MCP server asked for something it has no tool for:\n%s", all)
 	}
 }

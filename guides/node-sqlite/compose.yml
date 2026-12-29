@@ -1,0 +1,15 @@
+# berth: node-sqlite v1
+services:
+  app:
+    build: .
+    # A small init process passes stop signals on to Node, so a deploy does
+    # not wait 10 seconds for the old container.
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT}:3000"
+    env_file: .env
+    volumes:
+      - data:/app/data
+volumes:
+  data:

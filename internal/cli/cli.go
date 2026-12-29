@@ -1,6 +1,6 @@
 // Package cli is the berth command line. Commands that manage projects talk
 // to the worker over its Unix socket; "check" runs on its own, on any
-// machine.
+// machine, and so does "guide".
 package cli
 
 import (
@@ -29,6 +29,7 @@ A <target> is a URL such as shop.example.com, or a repo such as you/shop.
 
 Anywhere:
   berth check [dir]                   Check a repo against the repo rules
+  berth guide [stack]                 How to package a project, with template files
   berth version
 
 Options for deploy:
@@ -62,6 +63,8 @@ func Main(args []string, version string) int {
 		fmt.Println("berth", version)
 	case "check":
 		err = cmdCheck(args)
+	case "guide":
+		err = cmdGuide(args)
 	case "config":
 		err = cmdConfig(args)
 	case "mcp-key":

@@ -1,0 +1,27 @@
+{
+  "name": "@receter/berth",
+  "version": "0.0.0",
+  "description": "Deploy trusted Docker Compose projects from GitHub to your own server. On a dev machine, this checks a repo before a push.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/receter/berth.git"
+  },
+  "homepage": "https://github.com/receter/berth#readme",
+  "bin": {
+    "berth": "bin/berth.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@receter/berth-darwin-arm64": "0.0.0",
+    "@receter/berth-darwin-x64": "0.0.0",
+    "@receter/berth-linux-arm64": "0.0.0",
+    "@receter/berth-linux-x64": "0.0.0",
+    "@receter/berth-win32-x64": "0.0.0"
+  }
+}

@@ -1,0 +1,9 @@
+# berth: node-sqlite v1
+.env
+.git
+node_modules
+dist
+data
+*.db
+*.db-wal
+*.db-shm

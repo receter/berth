@@ -51,6 +51,10 @@ The worker runs as root, so these are not optional:
 | `gh repo deploy-key add` on the dev machine | It uses the existing GitHub login, so the server never holds a GitHub token. |
 | Docker guides served over MCP | Every dev machine gets the version that matches the server's checks. |
 | npm package `@receter/berth` wraps the Go binary | Our projects already use Node, so npm is the easiest install. Rewriting the checks in JavaScript would create a second set of rules that drifts. The plain name `berth` is taken on npm. |
+| Six npm packages, not one with every binary | A download is 3 to 4 MB instead of 16 MB. Accepted: six packages to publish and six trusted publishers to set up. Decided 2026-12-29. |
+| First npm version published by hand | npm adds a trusted publisher only to a package that exists. Every later version comes from the release workflow. |
+| Actions in the release workflow pinned to commits | The job can publish to npm and GitHub, and a tag such as `v7` can be moved. |
+| `node:24-slim` in the guide, not Alpine | Packages with compiled parts, such as `better-sqlite3`, ship ready-made binaries for Debian more reliably. The base image is stored once for all projects, so its size matters little. |
 | The provider's firewall, not UFW | Docker publishes ports past UFW, so UFW would not protect them. One firewall also means each port is opened in one place. Decided 2026-12-27. |
 | MCP over SSH, not WireGuard | No VPN to set up, no token and no listening port. The key is restricted to starting the MCP server. SSH stays reachable. Decided 2026-12-28. |
 | `berth-mcp` has a shell, but a root-owned key list | sshd needs a shell to start the forced command. Every key in the list is written by Berth with `restrict,command="berth mcp"`, and the user cannot edit the list or its home folder. |
@@ -113,6 +117,16 @@ server {
 - **Secrets before the first deploy.** The names come from `.env.example`, which needs a checkout. `deploy` therefore clones first, then asks for missing values in a terminal. Over MCP it stops and lists them.
 - **Default nginx site.** The installer removes Ubuntu's welcome site when it installed nginx itself. If nginx was there before, setup leaves its sites alone: Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80.
 - **Who is on the socket.** Settled in stage 4: the worker asks the kernel which user connected. Root is the command line and may do everything. `berth-mcp` is the MCP server and gets only the actions that have an MCP tool. Anyone else is refused.
+
+## Releasing
+
+1. Check that `main` is what should ship, then push a tag such as `v0.2.0`.
+2. `.github/workflows/release.yml` tests, builds, creates the GitHub release that `install.sh` downloads from, and publishes the six npm packages with the same version.
+
+- `scripts/build-release.sh <version>` builds the same files into `dist/` without publishing anything.
+- npm knows the workflow by its file name. Renaming `release.yml` breaks publishing until the trusted publisher of each package is replaced.
+- A new platform needs a line in `scripts/build-release.sh`, an entry in `npm/berth/package.json`, one publish by hand and its own trusted publisher.
+- A release that stopped halfway can be run again: versions that are already published are skipped.
 
 ## Moving an existing project to Berth
 
