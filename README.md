@@ -6,6 +6,7 @@ Berth deploys Docker Compose projects from GitHub to a server of your own, and s
 
 Berth is made for a handful of your own projects on one server. It is not a platform for running other people's code.
 
+- [Quick start on DigitalOcean](#quick-start-on-digitalocean)
 - [What it does](#what-it-does)
 - [What you need](#what-you-need)
 - [Prepare the server](#prepare-the-server)
@@ -20,6 +21,33 @@ Berth is made for a handful of your own projects on one server. It is not a plat
 - [Where things are](#where-things-are)
 - [Fixing common problems](#fixing-common-problems)
 - [Limits](#limits)
+
+## Quick start on DigitalOcean
+
+A new droplet can set itself up. You type nothing on the server until the first deploy.
+
+1. Create a Cloud Firewall that allows inbound TCP 22, 80 and 443.
+2. Create a droplet with Ubuntu 24.04, your SSH key and that firewall. Under "Advanced Options", paste the contents of [scripts/digitalocean-user-data.sh](scripts/digitalocean-user-data.sh) as user data, which DigitalOcean also calls an initialization script.
+3. Point a DNS record at the droplet, such as `*.example.com`.
+4. Wait a few minutes, until the droplet has rebooted. Then log in as `ops` and deploy:
+
+   ```
+   ssh ops@203.0.113.10
+   sudo berth config set default_domain example.com
+   sudo berth deploy you/shop
+   ```
+
+The script runs once, on the first boot. It:
+
+1. Creates the admin user `ops`, who logs in with your SSH key and may use `sudo`.
+2. Switches off password logins for SSH.
+3. Installs all system updates.
+4. Installs Berth with the same script as under [Install](#install), which brings Docker, nginx and Certbot.
+5. Reboots, so that a new kernel is in use before anything is deployed.
+
+This way every server is set up the same, nothing is forgotten, and daily work does not happen as root. To use another name than `ops`, change `ADMIN_USER` at the top of the script before pasting it. What the script printed is in `/var/log/cloud-init-output.log` on the droplet.
+
+The sections below explain each step, for other providers and for servers that already exist.
 
 ## What it does
 
@@ -65,11 +93,11 @@ Add an `AAAA` record only if the server has that IPv6 address. A wrong one stops
 
 ### An admin user
 
-Log in as a user with `sudo`, not as root, and switch off password logins for SSH. On DigitalOcean, [scripts/digitalocean-user-data.sh](scripts/digitalocean-user-data.sh) does this when the droplet is created.
+Log in as a user with `sudo`, not as root, and switch off password logins for SSH. On DigitalOcean, the [quick start](#quick-start-on-digitalocean) script does this, and installs Berth too.
 
 ## Install
 
-Run this on the server:
+Run this on the server. A droplet set up with the quick start script has done it already.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sudo bash
@@ -77,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sud
 
 The script:
 
-1. Installs Docker, nginx, Certbot and Git, where they are missing.
+1. Installs Docker, nginx, Certbot and Git, where they are missing. Certbot comes from its snap, as its makers recommend, so that it keeps up with Let's Encrypt. The rest are Ubuntu's own packages.
 2. Downloads the `berth` program for the server's processor and checks it against its checksum.
 3. Creates two users without privileges, `berth-git` and `berth-mcp`, and starts the service `berth-worker`.
 

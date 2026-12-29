@@ -270,7 +270,7 @@ The GitHub repo and npm package are public, so servers and dev machines can down
 The script:
 
 1. Checks for root and Ubuntu 24.04 or newer.
-2. Installs whatever is missing from Docker, nginx, Certbot and Git. If it installs nginx itself, it removes the welcome site that Ubuntu enables with it, so that Berth can drop requests for unknown hostnames.
+2. Installs whatever is missing from Docker, nginx, Certbot and Git. Certbot comes from its snap, the rest from Ubuntu’s packages. If it installs nginx itself, it removes the welcome site that Ubuntu enables with it, so that Berth can drop requests for unknown hostnames.
 3. Downloads the `berth` binary for the server’s processor and verifies its checksum.
 4. Runs `berth setup`.
 

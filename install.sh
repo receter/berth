@@ -48,7 +48,15 @@ main() {
     packages+=(nginx)
     nginx_is_new="yes"
   fi
-  command -v certbot >/dev/null || packages+=(certbot)
+  # Certbot comes from its snap, as its makers recommend. Ubuntu's package
+  # stays at the version the release shipped with, while Let's Encrypt keeps
+  # changing how certificates are renewed. A Certbot that is already there is
+  # left as it is.
+  certbot_is_new=""
+  if ! command -v certbot >/dev/null; then
+    certbot_is_new="yes"
+    command -v snap >/dev/null || packages+=(snapd)
+  fi
   command -v git >/dev/null || packages+=(git)
   command -v ssh-keygen >/dev/null || packages+=(openssh-client)
   command -v curl >/dev/null || packages+=(curl ca-certificates)
@@ -57,6 +65,16 @@ main() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get update --quiet
     apt-get install --yes --quiet "${packages[@]}"
+  fi
+  if [ -n "$certbot_is_new" ]; then
+    echo "Installing: certbot (snap)"
+    # On a first boot, snapd may still be setting itself up.
+    snap wait system seed.loaded
+    snap install --classic certbot
+  fi
+  # The worker is a service and does not have /snap/bin in its PATH.
+  if [ -x /snap/bin/certbot ] && [ ! -e /usr/bin/certbot ] && [ ! -e /usr/local/bin/certbot ]; then
+    ln -s /snap/bin/certbot /usr/local/bin/certbot
   fi
   systemctl enable --now --quiet docker
   # Ubuntu enables a welcome page with nginx that answers every hostname on

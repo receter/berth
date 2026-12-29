@@ -47,6 +47,8 @@ The worker runs as root, so these are not optional:
 | `COMPOSE_PROJECT_NAME` in every `.env` | Compose names things after the folder, and every checkout folder is called `repo`. Without it, projects would share containers and volumes. |
 | One certificate per deployment, no wildcard certificate | No DNS token is needed on the server, and a leaked key affects only one site. A wildcard DNS record is still fine. |
 | No domain registration; a Certbot dry run before the real request | Any domain works once its DNS points here. The dry run tests from the internet, as Let's Encrypt will, and catches wrong DNS and a closed port 80 without counting against the limits. |
+| Certbot from its snap, not Ubuntu's package | Certbot's makers recommend it. Ubuntu 24.04 stays at Certbot 2.9, while Let's Encrypt shortens certificates to 64 days in February 2027 and 45 days in February 2028 and changes how renewal is timed. Accepted: snapd is needed, and a tool that runs as root updates itself. A Certbot that is already installed is left alone. Decided 2026-12-29. |
+| The DigitalOcean script ends by running `install.sh` | One script takes a new droplet to a server that is ready to deploy, and nginx, Certbot and the welcome site are still handled in one place. Decided 2026-12-29. |
 | No Let's Encrypt email | Let's Encrypt stopped sending expiry warnings in 2025. Certbot's timer renews. |
 | `gh repo deploy-key add` on the dev machine | It uses the existing GitHub login, so the server never holds a GitHub token. |
 | Docker guides served over MCP | Every dev machine gets the version that matches the server's checks. |

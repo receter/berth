@@ -1,5 +1,12 @@
 #!/bin/bash
-# First-boot setup for a new DigitalOcean droplet running Ubuntu 24.04.
+# First-boot setup for a new DigitalOcean droplet running Ubuntu 24.04. It
+# turns a new droplet into a server that is ready for "berth deploy":
+#
+#   1. creates an admin user with sudo, who logs in with your SSH key
+#   2. switches off password logins for SSH
+#   3. installs all system updates
+#   4. installs Berth, with Docker, nginx and Certbot
+#   5. reboots, so that a new kernel is in use
 #
 # Paste this file into "User data" (under Advanced Options) when you create
 # the droplet, or pass it with:
@@ -7,12 +14,15 @@
 #   doctl compute droplet create ... --user-data-file scripts/digitalocean-user-data.sh
 #
 # Create the droplet with an SSH key, not a password. The script runs once as
-# root, takes a few minutes and ends with a reboot. Afterwards, log in with
-# the same key as ADMIN_USER. Its output is in /var/log/cloud-init-output.log.
+# root and takes a few minutes. Afterwards, log in with the same key as
+# ADMIN_USER. Its output is in /var/log/cloud-init-output.log.
 #
-# It prepares the server only. It does not install Berth; install.sh does.
-# It does not set up a firewall either: attach a DigitalOcean Cloud Firewall
-# to the droplet instead, as the README describes.
+# It does not set up a firewall: attach a DigitalOcean Cloud Firewall to the
+# droplet instead, as the README describes.
+#
+# On a droplet that was created without it, run it once by hand as root:
+#
+#   bash digitalocean-user-data.sh
 set -euo pipefail
 
 # The admin user you log in as. It gets sudo. Don't pick "berth-git" or
@@ -63,6 +73,19 @@ apt_get update --quiet
 # new kernels. Changed config files keep the installed version.
 apt_get upgrade --yes --quiet --with-new-pkgs \
   -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+
+echo "user-data: 4. installing Berth"
+# The same script as in the README. It installs Docker, nginx and Certbot,
+# removes the welcome page that Ubuntu enables with nginx, and starts Berth.
+# If it fails, the server is still set up; run the command from the README.
+installer="$(mktemp)"
+if curl -fsSL --retry 3 -o "$installer" https://raw.githubusercontent.com/receter/berth/main/install.sh &&
+  bash "$installer"; then
+  echo "user-data: Berth is installed"
+else
+  echo "user-data: Berth could NOT be installed; log in and run the install command from the README" >&2
+fi
+rm -f "$installer"
 
 echo "user-data: done; rebooting in one minute"
 # The delay lets cloud-init finish and record that this script has run.
