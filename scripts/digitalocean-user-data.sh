@@ -3,7 +3,7 @@
 # turns a new droplet into a server that is ready for "berth deploy":
 #
 #   1. creates an admin user with sudo, who logs in with your SSH key
-#   2. switches off password logins for SSH
+#   2. switches off SSH logins with a password, and as root
 #   3. installs all system updates
 #   4. installs Berth, with Docker, nginx and Certbot
 #   5. reboots, so that a new kernel is in use
@@ -15,12 +15,14 @@
 #
 # Create the droplet with an SSH key, not a password. The script runs once as
 # root and takes a few minutes. Afterwards, log in with the same key as
-# ADMIN_USER. Its output is in /var/log/cloud-init-output.log.
+# ADMIN_USER; root can no longer log in. Its output is in
+# /var/log/cloud-init-output.log.
 #
 # It does not set up a firewall: attach a DigitalOcean Cloud Firewall to the
 # droplet instead, as the README describes.
 #
-# On a droplet that was created without it, run it once by hand as root:
+# On a droplet that was created without it, run it once by hand as root. Your
+# session stays open, but the next login must be as ADMIN_USER:
 #
 #   bash digitalocean-user-data.sh
 set -euo pipefail
@@ -56,13 +58,19 @@ visudo -cf "$sudoers" >/dev/null
 install -m 440 "$sudoers" /etc/sudoers.d/90-admin-user
 rm -f "$sudoers"
 
-echo "user-data: 2. disabling SSH password logins"
+echo "user-data: 2. disabling SSH logins with a password, and as root"
+# Root is only closed once the admin user has a key to log in with.
+if [ ! -s "/home/$ADMIN_USER/.ssh/authorized_keys" ]; then
+  echo "user-data: $ADMIN_USER has no SSH key; SSH was left as it is" >&2
+  exit 1
+fi
 # sshd uses the first value it reads, and this file sorts before the others.
-ssh_conf="/etc/ssh/sshd_config.d/00-no-passwords.conf"
-echo "PasswordAuthentication no" >"$ssh_conf"
+# To let root log in again, delete the second line and reload ssh.
+ssh_conf="/etc/ssh/sshd_config.d/00-logins.conf"
+printf 'PasswordAuthentication no\nPermitRootLogin no\n' >"$ssh_conf"
 if ! sshd -t; then
   rm -f "$ssh_conf"
-  echo "user-data: sshd rejected the new setting; it was removed again" >&2
+  echo "user-data: sshd rejected the new settings; they were removed again" >&2
   exit 1
 fi
 systemctl try-reload-or-restart ssh
@@ -87,6 +95,7 @@ else
 fi
 rm -f "$installer"
 
-echo "user-data: done; rebooting in one minute"
-# The delay lets cloud-init finish and record that this script has run.
+echo "user-data: done; rebooting in one minute. Log in as $ADMIN_USER after that"
+# The delay lets cloud-init finish and record that this script has run. Until
+# the reboot, Ubuntu refuses new logins of everyone but root.
 shutdown -r +1 "Rebooting after first-boot setup"

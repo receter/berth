@@ -40,7 +40,7 @@ A new droplet can set itself up. You type nothing on the server until the first 
 The script runs once, on the first boot. It:
 
 1. Creates the admin user `ops`, who logs in with your SSH key and may use `sudo`.
-2. Switches off password logins for SSH.
+2. Switches off SSH logins with a password, and as root.
 3. Installs all system updates.
 4. Installs Berth with the same script as under [Install](#install), which brings Docker, nginx and Certbot.
 5. Reboots, so that a new kernel is in use before anything is deployed.
