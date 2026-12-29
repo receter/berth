@@ -32,6 +32,8 @@ Check them on the dev machine before pushing. This needs Docker with the Compose
 npx @receter/berth check .
 ```
 
+The check reads `compose.yml` and the files around it. It does not start the app, so it also passes for an app that listens on the wrong port. Test that separately, as described below.
+
 ## compose.yml
 
 ```yaml
@@ -49,14 +51,15 @@ volumes:
   data:
 ```
 
-- Inside the container the app listens on a fixed port, here 3000, on all interfaces (`0.0.0.0`), not on `localhost`.
+- Inside the container the app listens on a fixed port on all interfaces, not only on `localhost`. The examples use 3000. For another port, change the number after `${APP_PORT}:`.
+- `APP_PORT` is the port on the server, outside the container. The app must not read it, although `env_file` passes it in.
 - Don't set `container_name` or a top-level `name`. Berth names each deployment's project, so that two deployments of one repo stay apart.
 - Other services, such as a database or a queue, need no `ports` at all. The app reaches them by service name.
 
 ## Settings and secrets
 
 - The app reads its settings from environment variables. `env_file: .env` passes them to the container.
-- List every name the app needs in `.env.example`, with a comment and without real values. Berth refuses to deploy until each has a value on the server.
+- List every name the app needs in `.env.example`, each on a line such as `SESSION_SECRET=`, with a comment and without a real value. Berth refuses to deploy until each has a value on the server.
 - Include `APP_PORT=3000` in `.env.example` for local use. On the server Berth sets it.
 - Values are set on the server with the `set_env` tool or `berth env`. They can never be read back. Random secrets can be generated there.
 - Never commit `.env`, and never copy it into an image.
@@ -74,18 +77,21 @@ volumes:
 - Run as a non-root user. Create the data folder in the image and give it to that user, so that a new volume starts out writable.
 - `/` must answer with a status below 500 within 60 seconds of the start. Run database migrations at start, before listening.
 - Visitors arrive through nginx over HTTPS. The app sees plain HTTP from `127.0.0.1`, with the `X-Forwarded-For` and `X-Forwarded-Proto` headers set. WebSockets work. Uploads are limited to 50 MB.
-- Write logs to standard output. Berth returns the last 200 lines, with secrets of 8 or more characters masked.
+- Write logs to standard output, and don't log secrets. Berth returns the last 200 lines and masks the values of `.env` that have 8 or more characters, but only as a safety net.
 - Stop promptly on `SIGTERM`. With `init: true` in `compose.yml`, that needs no code.
 
 ## Test locally
 
 ```
 cp .env.example .env
-docker compose up --build
+docker compose up --build -d
 npx @receter/berth check .
 ```
 
-Open `http://127.0.0.1:3000`, then stop and start the app again and check that the data is still there.
+Fill in the empty values in `.env` first if the app needs them to start. Then:
+
+- Open `http://127.0.0.1:<APP_PORT>` and use the app. If it fails, read `docker compose logs`.
+- Run `docker compose down`, then `docker compose up -d`, and check that the data is still there. `docker compose down -v` deletes it.
 
 ## Deploy
 

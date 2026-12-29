@@ -164,7 +164,7 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	if composeFile, err := readRepoFile(dep.Dir, "compose.yml"); err != nil {
 		return nil, err
 	} else if composeFile == nil {
-		return nil, errors.New("the repo has no compose.yml")
+		return nil, errors.New("the repo has no compose.yml. \"berth guide\", or the get_guide tool, explains how to package a project")
 	}
 	problems, err := d.repoProblems(ctx)
 	if err != nil {
