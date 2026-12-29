@@ -19,7 +19,11 @@
 # /var/log/cloud-init-output.log.
 #
 # It does not set up a firewall: attach a DigitalOcean Cloud Firewall to the
-# droplet instead, as the README describes.
+# droplet instead, as the README describes. UFW would not protect the ports
+# that Docker publishes.
+#
+# ADMIN_USER can use sudo without a password at first. Set one after the first
+# login, as the README describes under "Give ops a password".
 #
 # On a droplet that was created without it, run it once by hand as root. Your
 # session stays open, but the next login must be as ADMIN_USER:
@@ -50,8 +54,8 @@ fi
 usermod -aG sudo "$ADMIN_USER"
 install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
 install -m 600 -o "$ADMIN_USER" -g "$ADMIN_USER" /root/.ssh/authorized_keys "/home/$ADMIN_USER/.ssh/authorized_keys"
-# The user has no password, so sudo must not ask for one. The SSH key is the
-# only way in, for this user as for root.
+# The user has no password yet, so sudo must not ask for one. The README says
+# how to set a password after the first login and remove this rule again.
 sudoers="$(mktemp)"
 echo "$ADMIN_USER ALL=(ALL) NOPASSWD:ALL" >"$sudoers"
 visudo -cf "$sudoers" >/dev/null

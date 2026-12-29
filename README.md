@@ -26,7 +26,7 @@ Berth is made for a handful of your own projects on one server. It is not a plat
 
 A new droplet can set itself up. You type nothing on the server until the first deploy.
 
-1. Create a Cloud Firewall that allows inbound TCP 22, 80 and 443.
+1. Create a Cloud Firewall that allows inbound TCP 22, 80 and 443. [Firewall](#firewall) below has the steps.
 2. Create a droplet with Ubuntu 24.04, your SSH key and that firewall. Under "Advanced Options", paste the contents of [scripts/digitalocean-user-data.sh](scripts/digitalocean-user-data.sh) as user data, which DigitalOcean also calls an initialization script.
 3. Point a DNS record at the droplet, such as `*.example.com`.
 4. Wait a few minutes, until the droplet has rebooted. Then log in as `ops` and deploy:
@@ -46,6 +46,22 @@ The script runs once, on the first boot. It:
 5. Reboots, so that a new kernel is in use before anything is deployed.
 
 This way every server is set up the same, nothing is forgotten, and daily work does not happen as root. To use another name than `ops`, change `ADMIN_USER` at the top of the script before pasting it. What the script printed is in `/var/log/cloud-init-output.log` on the droplet.
+
+### Give `ops` a password
+
+The script lets `ops` use `sudo` without a password, because a script that runs on the first boot cannot ask you for one. Until you change that, your SSH key alone is enough to become root. Set a password after the first login:
+
+```
+sudo passwd ops
+sudo rm /etc/sudoers.d/90-admin-user
+```
+
+- The first command asks twice for the new password.
+- The second removes the rule that says `NOPASSWD`. `ops` stays in the `sudo` group, so `sudo` keeps working and now asks for the password.
+- Keep this order. Without the rule and without a password, `ops` could no longer use `sudo`.
+- Before you log out, open a second session and run `sudo true` to check that the password works.
+
+The password is for `sudo` only. Logging in over SSH still needs your key.
 
 The sections below explain each step, for other providers and for servers that already exist.
 
@@ -71,16 +87,27 @@ Berth is a single program. On the server it runs as a small service; apps keep r
 
 ### Firewall
 
-Berth does not set up a firewall. Use your provider's firewall, such as a DigitalOcean Cloud Firewall, and attach it when you create the server.
+Berth does not set up a firewall. Use the one your provider runs in front of the server, and attach it when you create the server.
 
-Allow these inbound ports and nothing else:
+On DigitalOcean that is a Cloud Firewall:
 
-| Port | For |
+1. In the control panel, open "Networking", then "Firewalls", and create a firewall.
+2. Under inbound rules, allow SSH, HTTP and HTTPS from everywhere, and nothing else.
+3. Leave the outbound rules as they are.
+4. Apply the firewall to the droplet. A firewall that exists already can be picked while creating a droplet.
+
+| Inbound port | For |
 | --- | --- |
 | TCP 80 and 443 | Visitors and Let's Encrypt |
 | TCP 22 | SSH, for you and for the agent that deploys |
 
-Don't add UFW on top. Docker publishes container ports past UFW, so it would not protect them, and every port would have to be opened in two places.
+**Don't use UFW**, although most guides for a new Ubuntu server enable it. On a server with Docker it does not do what it shows:
+
+- Docker writes its own firewall rules, and they come before UFW's. A container port published as `3306:3306` is open to the internet while `ufw status` lists it as closed.
+- The provider's firewall sits outside the server, so nothing on the server can open a port past it.
+- With both, every port would have to be opened in two places.
+
+Berth adds a second check of its own: it refuses to deploy a `compose.yml` that publishes a port anywhere but on `127.0.0.1`.
 
 ### DNS
 
