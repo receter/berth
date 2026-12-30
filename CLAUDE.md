@@ -6,13 +6,13 @@ If the two files disagree, stop and ask.
 
 ## Working rules
 
-- Build one stage from the spec at a time. Don't start the next one until the current one has been tested on a real server.
+- Test a change to the worker, setup or the installer on a real server before it is released.
 - Never run the installer, `berth setup` or the worker on the dev machine. Use a disposable Ubuntu 24.04 server.
 - Never test on the server that hosts the existing projects.
 - Write tests first for input validation, repo checks and generated nginx configs.
 - Keep dependencies few. Ask before adding one.
 - Publish to npm from GitHub Actions with trusted publishing, so no npm token is stored. The packages must not use install scripts.
-- Add the MIT `LICENSE` and a short placeholder `README.md` in the first commit. Write the full README in stage 6, and run every command in it before publishing.
+- Run every command that is added to the README before publishing it.
 - The GitHub repo is public. Never commit secrets, real server addresses or tokens.
 
 ## Security rules for the code
@@ -60,65 +60,26 @@ The worker runs as root, so these are not optional:
 | The provider's firewall, not UFW | Docker publishes ports past UFW, so UFW would not protect them. One firewall also means each port is opened in one place. Decided 2026-12-27. |
 | MCP over SSH, not WireGuard | No VPN to set up, no token and no listening port. The key is restricted to starting the MCP server. SSH stays reachable. Decided 2026-12-28. |
 | `berth-mcp` has a shell, but a root-owned key list | sshd needs a shell to start the forced command. Every key in the list is written by Berth with `restrict,command="berth mcp"`, and the user cannot edit the list or its home folder. |
-| The official MCP SDK, although it brings eight indirect modules | The spec asks for it, and it keeps up with the protocol. A hand-written stdio server would be about 200 lines with no dependencies; reconsider if the SDK becomes a burden. |
+| The official MCP SDK, although it brings eight indirect modules | The spec asks for it, and it keeps up with the protocol. A hand-written stdio server would be about 200 lines with no dependencies; reconsider if the SDK becomes a burden. Looked at again on 2026-12-30 and kept: the SDK is about 2 MB of the binary. |
 | State in a JSON file, not SQLite | The data is small and only the worker writes it. This removed the one large dependency. |
-| `remove` deletes the data too | Data belongs to a URL, so a removed deployment should leave nothing behind. It warns and asks for the URL first. |
+| No config file; `default_domain` is in the state file | It was the only setting left, and the file needed its own parser and editor. Accepted: it is changed with `berth config set`, not by hand. Decided 2026-12-30. |
+| Deployments always in `/srv/berth`, no setting for it | A disk mounted there does the same. Decided 2026-12-30. |
+| Secrets are asked for after the first clone | The names come from `.env.example`, which needs a checkout. In a terminal `deploy` asks for the missing values; over MCP it stops and lists them. |
+| Ubuntu's welcome site is removed only by the installer, and only when it installed nginx | Sites that were there before are left alone. Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80. |
+| The worker asks the kernel who is on the socket | No token to store or leak. Root is the command line and may do everything; `berth-mcp` gets only the actions that have an MCP tool; anyone else is refused. |
+| `remove` deletes the data too | Data belongs to a URL, so a removed deployment should leave nothing behind. It warns and asks for the URL first, and has no flag that skips the question; a script can pipe the URL in. |
 | A numbered list, not an arrow-key menu | No raw terminal handling, and still no default that Enter could pick by habit. |
 | No rollback | Accepted for version 1. Revert in git and deploy again. |
 | No backups in Berth | Daily server backups already exist. |
 
-## nginx template
+## nginx
 
-This is based on the config used for existing sites. It uses `127.0.0.1` instead of `localhost`, which can resolve to IPv6, where the app isn't listening.
-
-```nginx
-server {
-    listen 80;
-    listen [::]:80;
-    server_name {{hostname}};
-
-    location /.well-known/acme-challenge/ {
-        root /var/lib/berth/acme;
-    }
-    location / {
-        return 301 https://$host$request_uri;
-    }
-}
-
-server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name {{hostname}};
-
-    ssl_certificate     /etc/letsencrypt/live/{{hostname}}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{hostname}}/privkey.pem;
-
-    client_max_body_size 50M;
-
-    location / {
-        proxy_pass http://127.0.0.1:{{port}};
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_cache_bypass $http_upgrade;
-    }
-}
-```
+The template is in `internal/nginx/nginx.go`, and its test pins the output. It is based on the config used for existing sites, with `127.0.0.1` instead of `localhost`, which can resolve to IPv6, where the app isn't listening.
 
 - Before the certificate exists, write only the port 80 block, without the redirect.
 - Use `certbot certonly --webroot`, not `--nginx`, so Certbot never edits our files.
 - Ubuntu 24.04 ships nginx 1.24, which needs `listen 443 ssl http2`. The separate `http2 on` directive arrived in 1.25.1.
 - nginx must be able to read `/var/lib/berth/acme`, while `state.json` and `audit.log` in the same folder stay root only.
-
-## Points to settle while building
-
-- **Secrets before the first deploy.** The names come from `.env.example`, which needs a checkout. `deploy` therefore clones first, then asks for missing values in a terminal. Over MCP it stops and lists them.
-- **Default nginx site.** The installer removes Ubuntu's welcome site when it installed nginx itself. If nginx was there before, setup leaves its sites alone: Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80.
-- **Who is on the socket.** Settled in stage 4: the worker asks the kernel which user connected. Root is the command line and may do everything. `berth-mcp` is the MCP server and gets only the actions that have an MCP tool. Anyone else is refused.
 
 ## Releasing
 
