@@ -62,6 +62,7 @@ volumes:
 - List every name the app needs in `.env.example`, each on a line such as `SESSION_SECRET=`, with a comment and without a real value. Berth refuses to deploy until each has a value on the server.
 - Include `APP_PORT=3000` in `.env.example` for local use. On the server Berth sets it.
 - Values are set on the server with the `set_env` tool or `berth env`. They can never be read back. Random secrets can be generated there.
+- `set_env` only accepts names that `.env.example` lists, so every name the app needs must be in that file.
 - Never commit `.env`, and never copy it into an image.
 - A value that is needed while the image is built, such as a public `VITE_` variable, must be passed as a build argument in `compose.yml`. Anything built into a front end is public.
 
@@ -96,6 +97,6 @@ Fill in the empty values in `.env` first if the app needs them to start. Then:
 ## Deploy
 
 1. Commit `compose.yml`, the `Dockerfile`, `.dockerignore` and `.env.example`, and push.
-2. Call `create_deployment` with the repo and the URL. Add the key it returns to the repo as a read-only deploy key.
-3. Set the values named in `.env.example` with `set_env`.
-4. Call `deploy`, then `status` until the deploy has succeeded or failed.
+2. Call `create_deployment` with the repo and the URL. Add the key it returns to the repo as a read-only deploy key. If the repo's owner is not allowed on the server yet, the call says so; only the user can change that there.
+3. Call `deploy`, then `status` until the deploy has succeeded or failed. The first deploy fetches the code. If names from `.env.example` have no value yet, it stops and lists them.
+4. Set those values with `set_env`, then deploy again.

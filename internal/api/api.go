@@ -133,7 +133,8 @@ type ListResponse struct {
 	DefaultDomain string       `json:"default_domain"`
 }
 
-// ConfigRequest reads the one setting, default_domain, or changes it first.
+// ConfigRequest reads the settings, or changes one first. The value of
+// allowed_owners is a list separated by commas.
 type ConfigRequest struct {
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value"`
@@ -157,5 +158,6 @@ type McpKeyInfo struct {
 }
 
 type ConfigResponse struct {
-	DefaultDomain string `json:"default_domain"`
+	DefaultDomain string   `json:"default_domain"`
+	AllowedOwners []string `json:"allowed_owners"`
 }

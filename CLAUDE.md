@@ -38,6 +38,8 @@ The worker runs as root, so these are not optional:
 | Our own build, not Dokku | We want Compose files, our own folder layout and full control. |
 | The name Berth | Other small tools use it. We know, and are keeping it. |
 | Compose file from the repo, not generated | All projects are our own trusted code. The accepted risk is that anyone who can push to main can gain root. |
+| An agent may add deployments only for the owners in `allowed_owners` | "Our own code" was not enforced: the holder of an agent key could deploy a repo of their own and gain root. Root on the command line is not held to the list. Accepted: the key still reaches every branch of every repo of those owners. Decided 2026-12-30. |
+| An agent may set only `.env` names from `.env.example` | Names such as `NODE_OPTIONS` or `COMPOSE_PROFILES` are instructions, and let a key holder run code in an app and read its secrets. Accepted: the agent deploys once before it can set values, because the names come from the checkout. Decided 2026-12-30. |
 | No Docker access for `berth-git` or `berth-mcp` | Membership of the `docker` group is effectively root. |
 | Deployments identified by their URL | A repo can have several, such as production and dev, and the URL is the name people already use. |
 | One shared `berth-git` user, not one per deployment | Fewer moving parts, and no 32-character limit on names. Accepted: a flaw in git or ssh could expose the read-only keys of other deployments. Decided 2026-12-28, "for now". |
@@ -62,7 +64,7 @@ The worker runs as root, so these are not optional:
 | `berth-mcp` has a shell, but a root-owned key list | sshd needs a shell to start the forced command. Every key in the list is written by Berth with `restrict,command="berth mcp"`, and the user cannot edit the list or its home folder. |
 | The official MCP SDK, although it brings eight indirect modules | The spec asks for it, and it keeps up with the protocol. A hand-written stdio server would be about 200 lines with no dependencies; reconsider if the SDK becomes a burden. Looked at again on 2026-12-30 and kept: the SDK is about 2 MB of the binary. |
 | State in a JSON file, not SQLite | The data is small and only the worker writes it. This removed the one large dependency. |
-| No config file; `default_domain` is in the state file | It was the only setting left, and the file needed its own parser and editor. Accepted: it is changed with `berth config set`, not by hand. Decided 2026-12-30. |
+| No config file; the two settings are in the state file | The file needed its own parser and editor for very little. Accepted: settings are changed with `berth config set`, not by hand. Decided 2026-12-30. |
 | Deployments always in `/srv/berth`, no setting for it | A disk mounted there does the same. Decided 2026-12-30. |
 | Secrets are asked for after the first clone | The names come from `.env.example`, which needs a checkout. In a terminal `deploy` asks for the missing values; over MCP it stops and lists them. |
 | Ubuntu's welcome site is removed only by the installer, and only when it installed nginx | Sites that were there before are left alone. Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80. |

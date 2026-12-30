@@ -24,9 +24,11 @@ A repo can have several deployments, such as production and dev. Every tool that
 
 To deploy a repo for the first time: call create_deployment, add the deploy key it returns to the GitHub repo (read-only), then call deploy. To update a deployment, call deploy with its URL.
 
+create_deployment only accepts repos of the GitHub owners that were allowed on the server. If it refuses, tell the user: only someone with sudo there can change the list.
+
 deploy returns at once. Poll status until the deploy has succeeded or failed.
 
-Secrets can be set with set_env but never read back. If a deploy stops because values from .env.example are missing, ask the user for them, or generate the ones that are random secrets.
+Secrets can be set with set_env but never read back, and only under the names that the repo's .env.example lists. The server learns those names when a deploy fetches the code, so deploy first. If the deploy stops because values are missing, ask the user for them, or generate the ones that are random secrets, then deploy again.
 
 If a project has no Docker files yet, call get_guide and write them on the dev machine before the first deploy. Run "npx @receter/berth check ." there before pushing; every deploy runs the same rules again.
 
@@ -50,7 +52,7 @@ func New(version string) *mcp.Server {
 	}, listDeployments)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_deployment",
-		Description: "Add a deployment of a GitHub repo at a URL. Returns a public deploy key that must be added to the repo, read-only, before the first deploy. Nothing is deployed yet. Called again for a deployment that has not been deployed, it returns the same key.",
+		Description: "Add a deployment of a GitHub repo at a URL. The repo's owner must be one that was allowed on the server. Returns a public deploy key that must be added to the repo, read-only, before the first deploy. Nothing is deployed yet. Called again for a deployment that has not been deployed, it returns the same key.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &additive},
 	}, createDeployment)
 	mcp.AddTool(s, &mcp.Tool{
@@ -69,7 +71,7 @@ func New(version string) *mcp.Server {
 	}, logs)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "set_env",
-		Description: "Set, generate or remove .env values of a deployment. Returns only the names that are set and missing; values can never be read back. Changes apply at the next deploy.",
+		Description: "Set, generate or remove .env values of a deployment, under names that the repo's .env.example lists. Before the first deploy has fetched the code, no name is known yet. Returns only the names that are set and missing; values can never be read back. Changes apply at the next deploy.",
 	}, setEnv)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_guide",

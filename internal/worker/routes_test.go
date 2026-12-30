@@ -9,16 +9,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/ids"
 	"github.com/receter/berth/internal/state"
 )
 
 // server starts a worker with empty state and its own folders, and
-// treats every request as coming from the command line. Every request in
-// this file is refused before the worker would touch the system.
+// treats every request as coming from the command line. No request in
+// this file gets as far as touching the system outside those folders.
 func server(t *testing.T) (*httptest.Server, *Worker) {
 	t.Helper()
 	return serverFor(t, &caller{source: "cli", admin: true})
@@ -199,5 +201,108 @@ func TestLock(t *testing.T) {
 	w.unlock("a.example.com")
 	if !w.lock("a.example.com") {
 		t.Error("the lock was not released")
+	}
+}
+
+// An agent may add deployments only for the GitHub owners that were allowed
+// on the server's command line. Root may add any.
+func TestAgentsNeedAnAllowedOwner(t *testing.T) {
+	agent, w := serverFor(t, &caller{source: "mcp"})
+	create := `{"repo": "you/shop", "hostname": "shop.example.com"}`
+	if status, text := post(t, agent, api.Create, create); status != http.StatusBadRequest || !strings.Contains(text, "allowed_owners") {
+		t.Errorf("an agent creating with no owner allowed got %d %q", status, text)
+	}
+	if err := w.store.SetAllowedOwners([]string{"My-Org", "You"}); err != nil {
+		t.Fatal(err)
+	}
+	if status, text := post(t, agent, api.Create, `{"repo": "other/shop", "hostname": "shop.example.com"}`); status != http.StatusBadRequest ||
+		!strings.Contains(text, `"other"`) || !strings.Contains(text, "My-Org, You") {
+		t.Errorf("an agent creating for another owner got %d %q", status, text)
+	}
+	// GitHub ignores case in owner names. Past the gate, create fails for
+	// lack of a server to work on.
+	if _, text := post(t, agent, api.Create, create); strings.Contains(text, "allowed") {
+		t.Errorf("an agent creating for an allowed owner was refused: %q", text)
+	}
+	// A bad request is still answered as one, whoever sends it.
+	if status, text := post(t, agent, api.Create, `{"repo": "bad", "hostname": "a.example.com"}`); status != http.StatusBadRequest || !strings.Contains(text, "invalid repo") {
+		t.Errorf("an agent creating with a bad repo got %d %q", status, text)
+	}
+
+	root, _ := server(t)
+	if _, text := post(t, root, api.Create, create); strings.Contains(text, "allowed") {
+		t.Errorf("root was held to the list of owners: %q", text)
+	}
+}
+
+func TestAllowedOwnersSetting(t *testing.T) {
+	srv, _ := server(t)
+	if _, body := post(t, srv, api.Config, `{}`); !strings.Contains(body, `"allowed_owners":[]`) {
+		t.Errorf("config at first: %s", body)
+	}
+	if status, body := post(t, srv, api.Config, `{"key": "allowed_owners", "value": "you, My-Org,,YOU"}`); status != http.StatusOK || !strings.Contains(body, `"allowed_owners":["you","My-Org"]`) {
+		t.Fatalf("config set: %d %s", status, body)
+	}
+	for _, value := range []string{"you/shop", "-you", "you me", "https://github.com/you", strings.Repeat("a", 40)} {
+		if status, body := post(t, srv, api.Config, `{"key": "allowed_owners", "value": "`+value+`"}`); status != http.StatusBadRequest {
+			t.Errorf("allowed_owners = %q: %d %s", value, status, body)
+		}
+	}
+	if _, body := post(t, srv, api.Config, `{}`); !strings.Contains(body, `"allowed_owners":["you","My-Org"]`) {
+		t.Errorf("config after refused changes: %s", body)
+	}
+	if _, body := post(t, srv, api.Config, `{"key": "allowed_owners", "value": ""}`); !strings.Contains(body, `"allowed_owners":[]`) {
+		t.Errorf("config after clearing: %s", body)
+	}
+}
+
+// An agent may change only the names that the repo's .env.example lists.
+// Other names can be instructions to the app or to Compose, such as
+// NODE_OPTIONS. Root may set any name.
+func TestAgentsSetOnlyNamesFromTheExample(t *testing.T) {
+	agent, w := serverFor(t, &caller{source: "mcp"})
+	dir := project(t)
+	host, _ := ids.ParseHostname("shop.example.com")
+	repo, _ := ids.ParseRepo("you/shop")
+	branch, _ := ids.ParseBranch("main")
+	if _, err := w.store.Create(host, repo, branch, dir, "ssh-ed25519 AAAA"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before the first deploy there is no checkout, so no name is listed.
+	if status, text := post(t, agent, api.Env, `{"hostname": "shop.example.com", "generate": ["SESSION_SECRET"]}`); status != http.StatusBadRequest || !strings.Contains(text, "deploy first") {
+		t.Errorf("an agent setting a value before the first fetch got %d %q", status, text)
+	}
+	example := "# Secrets\nSESSION_SECRET=\nexport ADMIN_TOKEN=\nAPP_PORT=3000\n"
+	if err := os.WriteFile(filepath.Join(dir, "repo", ".env.example"), []byte(example), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"hostname": "shop.example.com", "set": {"NODE_OPTIONS": "--import=x"}}`,
+		`{"hostname": "shop.example.com", "set": {"SESSION_SECRET": "a-good-value", "COMPOSE_PROFILES": "debug"}}`,
+		`{"hostname": "shop.example.com", "generate": ["LD_PRELOAD"]}`,
+		`{"hostname": "shop.example.com", "unset": ["PATH"]}`,
+	} {
+		if status, text := post(t, agent, api.Env, body); status != http.StatusBadRequest || !strings.Contains(text, ".env.example") {
+			t.Errorf("an agent sending %s got %d %q", body, status, text)
+		}
+	}
+	if vars, err := readEnv(dir); err != nil || len(vars) != 0 {
+		t.Errorf("a refused request changed .env: %v, %v", vars, err)
+	}
+	if status, text := post(t, agent, api.Env, `{"hostname": "shop.example.com", "set": {"APP_PORT": "1"}}`); status != http.StatusBadRequest || !strings.Contains(text, "set by Berth") {
+		t.Errorf("an agent setting APP_PORT got %d %q", status, text)
+	}
+	if status, body := post(t, agent, api.Env, `{"hostname": "shop.example.com", "set": {"ADMIN_TOKEN": "a-good-value"}, "generate": ["SESSION_SECRET"]}`); status != http.StatusOK || !strings.Contains(body, `"set":["ADMIN_TOKEN","SESSION_SECRET"]`) || !strings.Contains(body, `"missing":[]`) {
+		t.Errorf("an agent setting listed names got %d %s", status, body)
+	}
+	if status, body := post(t, agent, api.Env, `{"hostname": "shop.example.com", "unset": ["ADMIN_TOKEN"]}`); status != http.StatusOK || !strings.Contains(body, `"missing":["ADMIN_TOKEN"]`) {
+		t.Errorf("an agent removing a listed name got %d %s", status, body)
+	}
+
+	// The command line is not held to the list.
+	root := withCaller(context.Background(), caller{source: "cli", admin: true})
+	if resp, err := w.env(root, api.EnvRequest{Hostname: "shop.example.com", Set: map[string]string{"NODE_OPTIONS": "--max-old-space-size=512"}}); err != nil || !slices.Contains(resp.Set, "NODE_OPTIONS") {
+		t.Errorf("root setting an unlisted name: %v, %v", resp, err)
 	}
 }

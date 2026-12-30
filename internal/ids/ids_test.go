@@ -47,7 +47,7 @@ func TestHostnameWithUnderscore(t *testing.T) {
 
 func TestParseRepo(t *testing.T) {
 	r, err := ParseRepo("receter/isdf")
-	if err != nil || r.String() != "receter/isdf" ||
+	if err != nil || r.String() != "receter/isdf" || r.Owner() != "receter" ||
 		r.SSH() != "git@github.com:receter/isdf.git" ||
 		r.KeysURL() != "https://github.com/receter/isdf/settings/keys" {
 		t.Errorf("ParseRepo = %q %q %q, %v", r, r.SSH(), r.KeysURL(), err)
@@ -110,6 +110,19 @@ func TestProject(t *testing.T) {
 	for _, s := range []string{"", "-x", "A", "a.b", "a_b", "a b", "a/b", "a\n", "--volumes"} {
 		if p, err := ParseProject(s); err == nil || p.String() != "" {
 			t.Errorf("ParseProject(%q) = %q, %v; want an error", s, p, err)
+		}
+	}
+}
+
+func TestValidOwner(t *testing.T) {
+	for _, s := range []string{"receter", "My-Org", "a", "user-1"} {
+		if !ValidOwner(s) {
+			t.Errorf("ValidOwner(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "-org", "you/shop", "you me", "you,me", "you.me", "you\n", strings.Repeat("a", 40)} {
+		if ValidOwner(s) {
+			t.Errorf("ValidOwner(%q) = true", s)
 		}
 	}
 }

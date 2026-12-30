@@ -57,7 +57,7 @@ The worker accepts requests only through a local Unix socket. The command line u
 | `/srv/berth/<hostname>/env.deployed` | The secrets as the running app got them, for masking logs | Root only |
 | `/srv/berth/<hostname>/deploy_key` | Deploy key | `berth-git` |
 | `/etc/nginx/conf.d/berth-<hostname>.conf` | Site config | Root |
-| `/var/lib/berth/state.json` | Deployments, ports, each one’s last deploy and the default domain | Root only |
+| `/var/lib/berth/state.json` | Deployments, ports, each one’s last deploy and the two settings | Root only |
 | `/var/lib/berth/audit.log` | One line per action | Root only |
 
 Each deployment’s folder is named after its hostname, such as `/srv/berth/isdf.spacequests.io`. The checkout has its own subfolder to keep the deploy key out of git and Docker builds.
@@ -67,7 +67,14 @@ Berth uses two system users, however many deployments there are. Neither can use
 - **`berth-mcp`** runs the MCP server and has no access to the deployment folders. It can log in over SSH, but only with keys that are restricted to starting the MCP server.
 - **`berth-git`** fetches code and owns the checkouts, so `git` never runs as root. It cannot log in.
 
-Berth has no config file and one setting, `default_domain`. It is empty at first, is changed with `berth config set default_domain <domain>`, and only changes the URL suggested for new deployments. The deployment folders are always in `/srv/berth`; to keep them on another disk, mount it there.
+Berth has no config file. Its two settings are kept in `state.json` and changed with `berth config set`, on the server’s command line only:
+
+| Setting | At first | Effect |
+| --- | --- | --- |
+| `default_domain` | Empty | The URL suggested for new deployments |
+| `allowed_owners` | Empty | The GitHub users and organizations whose repos an agent may add deployments for. While it is empty, an agent can add none |
+
+The deployment folders are always in `/srv/berth`; to keep them on another disk, mount it there.
 
 Every checkout folder is called `repo`, and Compose names containers and volumes after the folder. Berth therefore sets a unique `COMPOSE_PROJECT_NAME` in each `.env`, made from the hostname, such as `isdf-spacequests-io`. If that name is taken, it adds a number.
 
@@ -131,6 +138,11 @@ Version 1 ships one guide, `node-sqlite`, for a Vite front end with a Node backe
 
 One command, `berth deploy`, handles both the first deploy and every update. The agent gets seven tools; it can set secrets but never read them, and it cannot remove deployments.
 
+An agent is held to two limits that the command line does not have, because root there can do anything anyway:
+
+- `create_deployment` only accepts repos of the owners in `allowed_owners`. Berth runs what a repo’s `compose.yml` says as root, so without this limit the holder of an agent key could deploy a repo of their own.
+- `set_env` only accepts names that the repo’s `.env.example` lists. Other names can be instructions to the app or to Compose, such as `NODE_OPTIONS` or `COMPOSE_PROFILES`.
+
 | Action | Command | MCP tool | Result |
 | --- | --- | --- | --- |
 | Add a deployment | `berth deploy <owner/repo>` | `create_deployment` | Public deploy key |
@@ -140,7 +152,8 @@ One command, `berth deploy`, handles both the first deploy and every update. The
 | Read logs | `berth logs <target>` | `logs` | Last 200 lines, secrets masked |
 | List deployments | `berth list` | `list_deployments` | Repo, URL, branch, commit and health |
 | Remove a deployment | `berth remove <target>` | None | After a warning, deletes the app, its site and certificate, its data and its secrets |
-| Set the default domain | `berth config set default_domain <domain>` | None | The new value |
+| Set the default domain | `berth config set default_domain <domain>` | None | The settings |
+| Say whose repos an agent may add | `berth config set allowed_owners <owner,owner>` | None | The settings |
 | Allow an agent’s SSH key | `berth mcp-key add <public key>` | None | The keys that may start the MCP server |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
@@ -185,6 +198,8 @@ Scripts must pass `--url`, and it must belong to an existing deployment, so a ty
 
 Every tool that acts on a deployment requires its URL, so the agent never guesses between dev and production. Adding a deployment is a separate tool because Claude Code has to add the key to GitHub before the first deploy.
 
+Secrets come after the first `deploy` call. That deploy fetches the code and, if names from `.env.example` have no value, stops and lists them. Only then does the server know which names `set_env` may set.
+
 `deploy` returns immediately because a build can outlast an MCP request. The agent then polls `status` until the deploy succeeds or fails.
 
 ### Input rules
@@ -197,7 +212,7 @@ Every tool that acts on a deployment requires its URL, so the agent never guesse
 
 ### Add a deployment
 
-1. Validate the repo and URL, and check that the URL is free.
+1. Validate the repo and URL, and check that the URL is free. For an agent, also check that the repo’s owner is in `allowed_owners`.
 2. Create the folder, generate a deploy key for this deployment, and reserve a port between 20000 and 20999.
 3. Show the public key. In a terminal, a person adds it to GitHub. Over MCP, Claude Code adds it with `gh repo deploy-key add`, using the GitHub login on the dev machine. The server never holds a GitHub token.
 4. Before the first fetch, test that the key works and the branch exists.
@@ -244,9 +259,12 @@ systemd starts Docker, nginx and the worker. Docker’s restart policy brings ba
 
 The main accepted risk is that anyone who can push to a deployed branch can gain root on the server at the next deploy. Git accounts therefore need two-factor login, and deployed branches need protection.
 
+An agent key reaches further than one branch: its holder can deploy any branch of any repo of the allowed owners at a new URL. The key is therefore as powerful as push access to all of those repos.
+
 - **Network:** the provider’s firewall allows only TCP 22, 80 and 443. Berth does not manage the firewall.
 - **Access:** MCP runs over SSH. Its key is listed for `berth-mcp` with a forced command, so it can start the MCP server and nothing else: no shell and no forwarding. Use a key made for this purpose.
 - **Privileges:** the MCP server runs unprivileged and can only send the worker the fixed actions listed above. The worker knows who is on the other end of its socket, and offers `berth-mcp` only those.
+- **Agents:** an agent can add deployments only for the owners in `allowed_owners`, and set only `.env` names that the repo’s `.env.example` lists. Both lists are out of its reach: one is changed with sudo on the server, the other by a push to the repo.
 - **Commands:** the worker starts `git`, `docker`, `nginx` and `certbot` with separate arguments, never through a shell.
 - **Git:** deploy keys are read-only and unique to each deployment. GitHub’s SSH host key is pinned during setup.
 - **Secrets:** `.env` is readable only by root. MCP and the later admin UI can set values and show which are set, but never return them. The tool can also generate random secrets itself. Any value of 8 or more characters is masked in logs.

@@ -138,10 +138,11 @@ To have URLs suggested, set the domain you use most:
   sudo berth config set default_domain <domain>
 
 To let an agent such as Claude Code deploy, make a key for it on your dev
-machine, allow that key here, then connect:
+machine, allow that key here, say whose repos it may add, then connect:
 
   ssh-keygen -t ed25519 -N "" -C berth-mcp -f ~/.ssh/berth_mcp      (dev machine)
   sudo berth mcp-key add '<the line in ~/.ssh/berth_mcp.pub>'       (here)
+  sudo berth config set allowed_owners <your GitHub user or org>    (here)
   claude mcp add --scope user berth -- ssh -T -i ~/.ssh/berth_mcp -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new %s@%s      (dev machine)
 
 The last option lets the first connection trust this server's host key without

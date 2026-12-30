@@ -139,6 +139,13 @@ func withCaller(ctx context.Context, c caller) context.Context {
 	return context.WithValue(ctx, callerKey{}, c)
 }
 
+// isAdmin tells whether a request comes from root on the command line.
+// Anything else is an agent, and gets the narrower rules.
+func isAdmin(ctx context.Context) bool {
+	c, _ := ctx.Value(callerKey{}).(caller)
+	return c.admin
+}
+
 // callerOf asks the kernel which user is on the other end of a socket. Root
 // is the command line. berth-mcp is the MCP server, and gets only the
 // actions an agent may use. Anyone else gets nothing.
@@ -272,7 +279,7 @@ func describe(req any) (target, detail string) {
 		}
 		return "-", "list keys"
 	case api.ConfigRequest:
-		if r.Key == "default_domain" {
+		if r.Key == "default_domain" || r.Key == "allowed_owners" {
 			return "-", "set " + r.Key
 		}
 		return "-", ""

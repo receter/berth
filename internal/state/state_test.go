@@ -80,6 +80,9 @@ func TestDeployments(t *testing.T) {
 	if err := s.SetDefaultDomain("spacequests.io"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetAllowedOwners([]string{"receter", "My-Org"}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Everything survives a restart of the worker.
 	s, err = Open(dir)
@@ -88,6 +91,9 @@ func TestDeployments(t *testing.T) {
 	}
 	if got := s.DefaultDomain(); got != "spacequests.io" {
 		t.Errorf("default domain after reopening = %q", got)
+	}
+	if got := s.AllowedOwners(); !reflect.DeepEqual(got, []string{"receter", "My-Org"}) {
+		t.Errorf("allowed owners after reopening = %q", got)
 	}
 	if d, _ := s.Deployment(prod.Hostname); d.LiveCommit != "abc123" || d.Repo != "receter/isdf" || d.Dir != "/srv/berth/isdf.spacequests.io" {
 		t.Errorf("after reopening: %+v", d)

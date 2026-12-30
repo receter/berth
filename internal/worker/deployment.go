@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,11 +38,27 @@ func exists(path string) bool {
 // Sent again for a deployment that has not been deployed yet, it returns
 // that deployment and can still change its branch. That is how an
 // interrupted first deploy is continued.
+//
+// Berth runs what the repo's compose.yml says as root, so an agent may only
+// name repos of the owners that root has allowed. Without that, a key for
+// the MCP server would be worth root: its holder could deploy a repo of
+// their own.
 func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deployment, error) {
 	var none api.Deployment
 	repo, err := ids.ParseRepo(req.Repo)
 	if err != nil {
 		return none, userError{err.Error()}
+	}
+	if !isAdmin(ctx) {
+		allowed := w.store.AllowedOwners()
+		if !slices.ContainsFunc(allowed, func(o string) bool { return strings.EqualFold(o, repo.Owner()) }) {
+			const how = `Someone with sudo on the server sets the list with: sudo berth config set allowed_owners <owner,owner>`
+			if len(allowed) == 0 {
+				return none, userErr("an agent may not add deployments yet, because no GitHub owner is allowed. %s", how)
+			}
+			return none, userErr("an agent may only add deployments of repos owned by %s, and %q is not one of them. %s",
+				strings.Join(allowed, ", "), repo.Owner(), how)
+		}
 	}
 	host, err := ids.ParseHostname(req.Hostname)
 	if err != nil {
@@ -229,26 +246,38 @@ func (w *Worker) env(ctx context.Context, req api.EnvRequest) (api.EnvResponse, 
 	if err != nil {
 		return none, err
 	}
-	checkName := func(n string) error {
+	names := slices.Concat(envfile.Names(req.Set), req.Generate, req.Unset)
+	for _, n := range names {
 		if err := envfile.CheckName(n); err != nil {
-			return userError{err.Error()}
+			return none, userError{err.Error()}
 		}
 		if envfile.Reserved(n) {
-			return userErr("%s is set by Berth and cannot be changed", n)
+			return none, userErr("%s is set by Berth and cannot be changed", n)
 		}
-		return nil
 	}
 	for n, v := range req.Set {
-		if err := checkName(n); err != nil {
-			return none, err
-		}
 		if err := envfile.CheckValue(v); err != nil {
 			return none, userErr("%s: %v", n, err)
 		}
 	}
-	for _, n := range append(append([]string{}, req.Generate...), req.Unset...) {
-		if err := checkName(n); err != nil {
+	// Every name in .env reaches the app, and Compose reads the file too.
+	// Some names are instructions, such as NODE_OPTIONS or COMPOSE_PROFILES,
+	// so an agent may change only the names the repo itself asks for.
+	if !isAdmin(ctx) && len(names) > 0 {
+		example, err := readRepoFile(d.Dir, ".env.example")
+		if err != nil {
 			return none, err
+		}
+		if example == nil {
+			return none, userErr("an agent may only change the names listed in the repo's .env.example, and the server has no copy of it yet. " +
+				"Call deploy first: it fetches the code and stops with the names that need a value")
+		}
+		listed := envfile.ExampleNames(example)
+		for _, n := range names {
+			if !slices.Contains(listed, n) {
+				return none, userErr("%s is not listed in the repo's .env.example, and an agent may only change the names listed there. "+
+					"Add it to .env.example, push and deploy; or someone sets it on the server with: sudo berth env %s %s", n, d.Hostname, n)
+			}
 		}
 	}
 
@@ -417,7 +446,7 @@ func (w *Worker) remove(ctx context.Context, req api.Target) (struct{}, error) {
 	return struct{}{}, w.store.Delete(d.Hostname)
 }
 
-// config returns the one setting, after changing it if asked to.
+// config returns the settings, after changing one if asked to.
 func (w *Worker) config(ctx context.Context, req api.ConfigRequest) (api.ConfigResponse, error) {
 	var none api.ConfigResponse
 	switch req.Key {
@@ -434,8 +463,23 @@ func (w *Worker) config(ctx context.Context, req api.ConfigRequest) (api.ConfigR
 		if err := w.store.SetDefaultDomain(domain); err != nil {
 			return none, err
 		}
+	case "allowed_owners":
+		owners := []string{}
+		for _, o := range strings.Split(req.Value, ",") {
+			o = strings.TrimSpace(o)
+			if o == "" || slices.ContainsFunc(owners, func(have string) bool { return strings.EqualFold(have, o) }) {
+				continue
+			}
+			if !ids.ValidOwner(o) {
+				return none, userErr(`allowed_owners must be GitHub users or organizations separated by commas, such as "you,your-org"; %q is not one`, o)
+			}
+			owners = append(owners, o)
+		}
+		if err := w.store.SetAllowedOwners(owners); err != nil {
+			return none, err
+		}
 	default:
-		return none, userErr("unknown setting %q; the only setting is default_domain", req.Key)
+		return none, userErr("unknown setting %q; the settings are default_domain and allowed_owners", req.Key)
 	}
-	return api.ConfigResponse{DefaultDomain: w.store.DefaultDomain()}, nil
+	return api.ConfigResponse{DefaultDomain: w.store.DefaultDomain(), AllowedOwners: w.store.AllowedOwners()}, nil
 }

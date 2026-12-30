@@ -61,6 +61,13 @@ type Repo struct{ owner, name string }
 
 var repoRE = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})$`)
 
+// ValidOwner tells whether s can be a user or organization on GitHub, the
+// part of a repo before the slash.
+func ValidOwner(s string) bool {
+	_, err := ParseRepo(s + "/x")
+	return err == nil
+}
+
 func ParseRepo(s string) (Repo, error) {
 	bad := errors.New(`invalid repo: give it as "owner/name", as on GitHub`)
 	m := repoRE.FindStringSubmatch(s)
@@ -76,6 +83,9 @@ func (r Repo) String() string {
 	}
 	return r.owner + "/" + r.name
 }
+
+// Owner is the part before the slash: a user or organization on GitHub.
+func (r Repo) Owner() string { return r.owner }
 
 // SSH is the address git fetches from.
 func (r Repo) SSH() string { return "git@github.com:" + r.String() + ".git" }

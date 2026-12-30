@@ -670,7 +670,7 @@ None of this can be brought back. Type the URL to confirm: `, d.Hostname)
 }
 
 func cmdConfig(args []string) error {
-	const use = "berth config\n       berth config set default_domain <domain>"
+	const use = "berth config\n       berth config set default_domain <domain>\n       berth config set allowed_owners <owner,owner>"
 	var req api.ConfigRequest
 	switch {
 	case len(args) == 0:
@@ -687,7 +687,11 @@ func cmdConfig(args []string) error {
 	if domain == "" {
 		domain = "(none)"
 	}
-	fmt.Printf("default_domain  %s\n", domain)
+	owners := "(none: an agent cannot add deployments)"
+	if len(r.AllowedOwners) > 0 {
+		owners = strings.Join(r.AllowedOwners, ", ")
+	}
+	fmt.Printf("default_domain  %s\nallowed_owners  %s\n", domain, owners)
 	return nil
 }
 

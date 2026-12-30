@@ -72,7 +72,7 @@ The sections below explain each step, for other providers and for servers that a
 - **Keeps deployments apart.** A repo can be deployed several times, such as production and dev. Each URL has its own branch, data, secrets and containers.
 - **Keeps secrets on the server.** Values can be set and generated, but never read back. In logs they are masked.
 - **Checks every repo.** A Compose file that would put a port on the internet is refused.
-- **Works with an agent.** Claude Code can add deployments, set secrets, deploy and read logs over SSH. It cannot remove a deployment or open a shell.
+- **Works with an agent.** Claude Code can add deployments for the GitHub owners you allow, set secrets, deploy and read logs over SSH. It cannot remove a deployment or open a shell.
 
 Berth is a single program. On the server it runs as a small service; apps keep running without it, and come back after a reboot through Docker itself.
 
@@ -288,7 +288,13 @@ Berth includes an MCP server, so an agent can deploy for you. It is reached over
    sudo berth mcp-key add 'ssh-ed25519 AAAA... berth-mcp'
    ```
 
-3. On the dev machine, add the server to Claude Code, with your server's address:
+3. On the server, name the GitHub users or organizations whose repos the agent may add deployments for:
+
+   ```
+   sudo berth config set allowed_owners you,your-org
+   ```
+
+4. On the dev machine, add the server to Claude Code, with your server's address:
 
    ```
    claude mcp add --scope user berth -- ssh -T -i ~/.ssh/berth_mcp -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new berth-mcp@203.0.113.10
@@ -296,21 +302,24 @@ Berth includes an MCP server, so an agent can deploy for you. It is reached over
 
    The last option lets the first connection trust the server's host key without a question, which an agent could not answer. A later change of that key is still refused.
 
-Then ask Claude Code, for example, to "deploy you/shop to shop.example.com with Berth". It adds the deploy key with the GitHub CLI on your machine, sets or generates the secrets, deploys and watches the result. For a project without Docker files, it reads Berth's guide and writes them first.
+Then ask Claude Code, for example, to "deploy you/shop to shop.example.com with Berth". It adds the deploy key with the GitHub CLI on your machine, deploys, sets or generates the secrets that the first deploy asks for, and watches the result. For a project without Docker files, it reads Berth's guide and writes them first.
 
 The agent has these tools:
 
 | Tool | What it does |
 | --- | --- |
 | `list_deployments` | Lists all deployments |
-| `create_deployment` | Adds a deployment and returns its deploy key |
+| `create_deployment` | Adds a deployment of an allowed owner's repo and returns its deploy key |
 | `deploy` | Starts a deploy and returns at once |
 | `status` | Shows the progress and result of a deploy |
 | `logs` | Returns the last 200 lines of app output, with secrets masked |
-| `set_env` | Sets, generates or removes secrets; never returns a value |
+| `set_env` | Sets, generates or removes secrets listed in `.env.example`; never returns a value |
 | `get_guide` | Returns the packaging guides and template files |
 
-- The agent cannot remove a deployment, change settings, read a secret or run commands on the server.
+- The agent cannot remove a deployment, change settings, read a secret or open a shell on the server.
+- It can add deployments only for the owners in `allowed_owners`, and until you set that list it can add none. `sudo berth config` shows the list.
+- It can set only the names that a repo's `.env.example` lists. Other names, such as `NODE_OPTIONS`, can change what an app runs. `sudo berth env` on the server has no such limit.
+- **Treat the agent's key like a key to the server.** Berth runs what a repo says as root, and whoever holds the key can deploy any branch of any repo of the allowed owners. Allow only owners whose repos and branches you trust, and keep the key on a machine you trust.
 - Claude Code asks before each tool call. Don't switch that off for `create_deployment` and `deploy`.
 - Any MCP client that can start a server with a command can use the same `ssh` command.
 
@@ -329,8 +338,9 @@ On the server, with `sudo`:
 | `berth logs <target>` | The last 200 lines of app output |
 | `berth env <target> [...]` | Shows or sets [secrets](#secrets) |
 | `berth remove <target>` | Deletes a deployment and all its data |
-| `berth config` | Shows the default domain |
+| `berth config` | Shows the two settings |
 | `berth config set default_domain <domain>` | Changes the domain that URLs are suggested under |
+| `berth config set allowed_owners <owner,owner>` | Changes whose repos an agent may add deployments for |
 | `berth mcp-key [add <key> \| remove <number>]` | Shows or changes which SSH keys an agent may use |
 | `berth setup` | Repairs Berth's own files and restarts its service |
 
@@ -372,7 +382,7 @@ On a dev machine, `npx @receter/berth` fetches the current version by itself.
 | --- | --- |
 | `/srv/berth/<url>/repo` | The checkout of a deployment, with its `.env` |
 | `/srv/berth/<url>/deploy_key` | Its deploy key |
-| `/var/lib/berth/state.json` | The list of deployments and their deploys, and the default domain |
+| `/var/lib/berth/state.json` | The list of deployments and their deploys, and the two settings |
 | `/var/lib/berth/audit.log` | Every action, with its time and whether a person or the agent asked for it |
 | `/etc/nginx/conf.d/berth-<url>.conf` | The nginx site of a deployment |
 | `/etc/letsencrypt/live/<url>/` | Its certificate |

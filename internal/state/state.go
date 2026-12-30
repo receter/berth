@@ -1,5 +1,5 @@
 // Package state is what the worker remembers: the deployments, their ports,
-// each one's last deploy and the default domain, in one JSON file, plus an
+// each one's last deploy and the two settings, in one JSON file, plus an
 // audit log with one line per action. Only the worker reads and writes them. The data is small,
 // so every change rewrites the whole file.
 package state
@@ -55,7 +55,10 @@ type Deploy struct {
 type file struct {
 	// DefaultDomain is suggested for new deployments: a repo named "shop"
 	// is offered "shop.<default domain>". Empty means no suggestion.
-	DefaultDomain string                 `json:"default_domain"`
+	DefaultDomain string `json:"default_domain"`
+	// AllowedOwners are the GitHub users and organizations whose repos an
+	// agent may add deployments of.
+	AllowedOwners []string               `json:"allowed_owners"`
 	LastDeployID  int64                  `json:"last_deploy_id"`
 	Deployments   map[string]*Deployment `json:"deployments"`
 }
@@ -138,6 +141,20 @@ func (s *Store) SetDefaultDomain(domain string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data.DefaultDomain = domain
+	return s.save()
+}
+
+func (s *Store) AllowedOwners() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.data.AllowedOwners...)
+}
+
+// SetAllowedOwners saves the list. The caller has validated it.
+func (s *Store) SetAllowedOwners(owners []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.AllowedOwners = append([]string{}, owners...)
 	return s.save()
 }
 
