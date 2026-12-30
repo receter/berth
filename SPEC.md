@@ -313,22 +313,22 @@ The MIT license is in the repo from the first commit. Until stage 6, the README 
 
 Version 1 is done when all of these pass:
 
-- [ ] The install script works on a clean Ubuntu 24.04 server
-- [ ] Running it again updates the tool without interrupting running apps
-- [ ] Projects on two different domains work on one server
-- [ ] A new project goes from repo to HTTPS using only the documented steps
-- [ ] A failed build leaves the old version running
-- [ ] A Compose file with a public port is refused
-- [ ] A broken nginx config doesn’t affect other sites
-- [ ] All sites come back after a reboot, including with the tool disabled
+- [x] The install script works on a clean Ubuntu 24.04 server
+- [x] Running it again updates the tool without interrupting running apps
+- [x] Projects on two different domains work on one server
+- [x] A new project goes from repo to HTTPS using only the documented steps
+- [x] A failed build leaves the old version running
+- [x] A Compose file with a public port is refused
+- [x] A broken nginx config doesn’t affect other sites
+- [x] All sites come back after a reboot, including with the tool disabled
 - [ ] From outside, only ports 22, 80 and 443 respond
-- [ ] The MCP key cannot open a shell on the server
-- [ ] A secret printed by an app appears masked in `logs`
+- [x] The MCP key cannot open a shell on the server
+- [x] A secret printed by an app appears masked in `logs`
 - [ ] A SQLite project starts correctly from a restored daily backup
-- [ ] Two deployments of the same repo keep separate branches, data, secrets and containers
-- [ ] A first deploy in a terminal asks for missing values and finishes in one run
-- [ ] Without working DNS or with port 80 closed, the app runs, no certificate is requested, and deploying again after the fix makes the site live
-- [ ] Removing a deployment warns first, then deletes its containers, data and certificate
-- [ ] Without a terminal, a missing or unknown URL is refused
+- [x] Two deployments of the same repo keep separate branches, data, secrets and containers
+- [x] A first deploy in a terminal asks for missing values and finishes in one run
+- [x] Without working DNS or with port 80 closed, the app runs, no certificate is requested, and deploying again after the fix makes the site live
+- [x] Removing a deployment warns first, then deletes its containers, data and certificate
+- [x] Without a terminal, a missing or unknown URL is refused
 - [ ] The npm package runs `berth check .` on macOS and Linux
-- [ ] Following only the README takes a clean server to a first live project
+- [x] Following only the README takes a clean server to a first live project
