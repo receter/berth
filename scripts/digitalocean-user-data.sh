@@ -72,6 +72,9 @@ fi
 # To let root log in again, delete the second line and reload ssh.
 ssh_conf="/etc/ssh/sshd_config.d/00-logins.conf"
 printf 'PasswordAuthentication no\nPermitRootLogin no\n' >"$ssh_conf"
+# Ubuntu starts sshd at the first connection, and only then creates this
+# folder. On a first boot it is missing, and "sshd -t" fails without it.
+install -d -m 755 /run/sshd
 if ! sshd -t; then
   rm -f "$ssh_conf"
   echo "user-data: sshd rejected the new settings; they were removed again" >&2
