@@ -13,11 +13,10 @@ import (
 	"testing"
 
 	"github.com/receter/berth/internal/api"
-	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/state"
 )
 
-// server starts a worker with empty state and its own config file, and
+// server starts a worker with empty state and its own folders, and
 // treats every request as coming from the command line. Every request in
 // this file is refused before the worker would touch the system.
 func server(t *testing.T) (*httptest.Server, *Worker) {
@@ -32,13 +31,8 @@ func serverFor(t *testing.T, who *caller) (*httptest.Server, *Worker) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	projects := filepath.Join(t.TempDir(), "projects")
-	if err := os.WriteFile(configPath, []byte("projects_dir = \""+projects+"\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	w := &Worker{
-		store: store, configPath: configPath, ctx: context.Background(), busy: map[string]bool{},
+		store: store, projectsDir: filepath.Join(t.TempDir(), "projects"), ctx: context.Background(), busy: map[string]bool{},
 		keysPath: filepath.Join(t.TempDir(), ".ssh", "authorized_keys"),
 	}
 	routes := w.routes()
@@ -103,20 +97,29 @@ func TestRequestsAreValidatedInTheWorker(t *testing.T) {
 	}
 }
 
-func TestConfigIsReadOnEveryRequest(t *testing.T) {
-	srv, w := server(t)
+func TestDefaultDomain(t *testing.T) {
+	srv, _ := server(t)
 	if status, body := post(t, srv, api.Config, `{"key": "default_domain", "value": "spacequests.io"}`); status != http.StatusOK || !strings.Contains(body, `"default_domain":"spacequests.io"`) {
 		t.Fatalf("config set: %d %s", status, body)
 	}
 	if _, body := post(t, srv, api.List, `{}`); !strings.Contains(body, `"default_domain":"spacequests.io"`) {
 		t.Errorf("list does not show the new default domain: %s", body)
 	}
-	// An edit of the file by hand is picked up without a restart.
-	if err := config.Set(w.configPath, "default_domain", "example.org"); err != nil {
-		t.Fatal(err)
+	// Refused values and settings change nothing.
+	for _, req := range []string{
+		`{"key": "default_domain", "value": "Space Quests"}`,
+		`{"key": "default_domain", "value": "https://spacequests.io"}`,
+		`{"key": "projects_dir", "value": "/tmp/x"}`,
+	} {
+		if status, body := post(t, srv, api.Config, req); status != http.StatusBadRequest {
+			t.Errorf("config %s: %d %s", req, status, body)
+		}
 	}
-	if _, body := post(t, srv, api.Config, `{}`); !strings.Contains(body, `"default_domain":"example.org"`) {
-		t.Errorf("config after an edit by hand: %s", body)
+	if _, body := post(t, srv, api.Config, `{}`); !strings.Contains(body, `"default_domain":"spacequests.io"`) {
+		t.Errorf("config after refused changes: %s", body)
+	}
+	if _, body := post(t, srv, api.Config, `{"key": "default_domain", "value": ""}`); !strings.Contains(body, `"default_domain":""`) {
+		t.Errorf("config after clearing: %s", body)
 	}
 }
 

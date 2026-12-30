@@ -1,7 +1,6 @@
 package nginx
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -114,25 +113,5 @@ func TestPaths(t *testing.T) {
 	}
 	if got := CertPath(h); got != "/etc/letsencrypt/live/isdf.spacequests.io/fullchain.pem" {
 		t.Errorf("CertPath = %q", got)
-	}
-}
-
-// TestDumpConfigs writes the generated files to a folder, so they can be
-// checked with a real "nginx -t". It does nothing unless asked to.
-func TestDumpConfigs(t *testing.T) {
-	dir := os.Getenv("BERTH_DUMP_NGINX")
-	if dir == "" {
-		t.Skip("BERTH_DUMP_NGINX is not set")
-	}
-	files := map[string]string{
-		"berth.conf":           Default(true),
-		"berth-443only.txt":    Default(false),
-		"berth-live.conf":      Site(host(t, "live.example.com"), 20000),
-		"berth-challenge.conf": ChallengeSite(host(t, "new.example.com")),
-	}
-	for name, content := range files {
-		if err := os.WriteFile(dir+"/"+name, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

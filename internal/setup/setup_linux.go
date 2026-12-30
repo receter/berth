@@ -18,6 +18,7 @@ import (
 
 	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/nginx"
+	"github.com/receter/berth/internal/rootfile"
 )
 
 const (
@@ -42,10 +43,10 @@ WantedBy=multi-user.target
 )
 
 // Run sets Berth up, or repairs and restarts it. It is safe to run again:
-// the config file, projects and running apps are left alone.
+// settings, deployments and running apps are left alone.
 //
 // It asks no questions, so it also works when the installer is piped into a
-// shell. The berth-mcp user and the MCP server arrive in stage 4.
+// shell.
 func Run(out io.Writer, version string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("setup needs root: run it with sudo")
@@ -66,19 +67,10 @@ func Run(out io.Writer, version string) error {
 		return errors.New("the Docker Compose plugin is missing (\"docker compose version\" fails). install.sh installs it")
 	}
 
-	for _, dir := range []string{filepath.Dir(config.Path), config.StateDir, nginx.AcmeDir} {
+	for _, dir := range []string{filepath.Dir(config.KnownHosts), config.StateDir, nginx.AcmeDir, config.ProjectsDir} {
 		if err := makeDir(dir); err != nil {
 			return err
 		}
-	}
-	if _, err := os.Stat(config.Path); errors.Is(err, fs.ErrNotExist) {
-		if err := writeFile(config.Path, config.Default); err != nil {
-			return err
-		}
-	}
-	cfg, err := config.Load(config.Path)
-	if err != nil {
-		return fmt.Errorf("%s: %w", config.Path, err)
 	}
 	// berth-mcp runs the MCP server when an agent connects over SSH. It needs
 	// a shell for sshd to start that command with, but every key in its
@@ -95,7 +87,7 @@ func Run(out io.Writer, version string) error {
 		return err
 	}
 	if _, err := os.Stat(config.McpAuthorizedKeys); errors.Is(err, fs.ErrNotExist) {
-		if err := writeFile(config.McpAuthorizedKeys, "# Managed by Berth. Change this list with \"berth mcp-key\", not by hand.\n"); err != nil {
+		if err := rootfile.Write(config.McpAuthorizedKeys, "# Managed by Berth. Change this list with \"berth mcp-key\", not by hand.\n"); err != nil {
 			return err
 		}
 	}
@@ -107,13 +99,10 @@ func Run(out io.Writer, version string) error {
 			return err
 		}
 	}
-	if err := makeDir(cfg.ProjectsDir); err != nil {
+	if err := rootfile.Write(config.KnownHosts, KnownHosts()); err != nil {
 		return err
 	}
-	if err := writeFile(config.KnownHosts, KnownHosts()); err != nil {
-		return err
-	}
-	if err := writeFile(unitPath, unit); err != nil {
+	if err := rootfile.Write(unitPath, unit); err != nil {
 		return err
 	}
 	nginxNote, err := setupNginx()
@@ -136,7 +125,6 @@ func Run(out io.Writer, version string) error {
 	fmt.Fprintf(out, `Berth %s is set up and the worker is running.
 
   Service   %s
-  Config    %s
   Projects  %s
 %s
 The provider's firewall should allow TCP 22, 80 and 443 and nothing else.
@@ -159,7 +147,7 @@ machine, allow that key here, then connect:
 The last option lets the first connection trust this server's host key without
 a question, which an agent could not answer. Later changes of that key are
 still refused.
-`, version, unitName, config.Path, cfg.ProjectsDir, nginxNote, config.McpUser, address)
+`, version, unitName, config.ProjectsDir, nginxNote, config.McpUser, address)
 	return nil
 }
 
@@ -200,7 +188,7 @@ this is Ubuntu's welcome page. To drop them, remove it and run setup again:
 	if err := os.MkdirAll(filepath.Dir(renewalHookPath), 0o755); err != nil {
 		return "", err
 	}
-	if err := writeFile(renewalHookPath, renewalHook); err != nil {
+	if err := rootfile.Write(renewalHookPath, renewalHook); err != nil {
 		return "", err
 	}
 	return note, os.Chmod(renewalHookPath, 0o755)
@@ -227,18 +215,6 @@ func makeDir(dir string) error {
 		return err
 	}
 	return os.Chmod(dir, 0o755)
-}
-
-// writeFile replaces a root-owned file in a root-owned folder.
-func writeFile(path, content string) error {
-	tmp := path + ".berth-tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // waitForWorker returns once the worker accepts connections.

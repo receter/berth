@@ -47,10 +47,10 @@ func TestHostnameWithUnderscore(t *testing.T) {
 
 func TestParseRepo(t *testing.T) {
 	r, err := ParseRepo("receter/isdf")
-	if err != nil || r.String() != "receter/isdf" || r.Name() != "isdf" ||
+	if err != nil || r.String() != "receter/isdf" ||
 		r.SSH() != "git@github.com:receter/isdf.git" ||
 		r.KeysURL() != "https://github.com/receter/isdf/settings/keys" {
-		t.Errorf("ParseRepo = %q %q %q %q, %v", r, r.Name(), r.SSH(), r.KeysURL(), err)
+		t.Errorf("ParseRepo = %q %q %q, %v", r, r.SSH(), r.KeysURL(), err)
 	}
 	for _, s := range []string{"My-Org/my.repo_1", "a/.github", "a/b"} {
 		if r, err := ParseRepo(s); err != nil || r.String() != s {

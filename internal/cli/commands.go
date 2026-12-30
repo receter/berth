@@ -14,19 +14,10 @@ import (
 	"github.com/receter/berth/internal/ids"
 )
 
-// normalizeURL accepts a URL as people paste it and returns the hostname.
-// Hostnames ignore case, so it is lowered. The worker does the real
-// validation.
-func normalizeURL(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-	return strings.TrimSuffix(s, "/")
-}
-
 // isRepo tells "owner/name" from a URL. Hostnames have no slash once the
 // scheme and a trailing slash are gone.
 func isRepo(target string) bool {
-	return strings.Contains(normalizeURL(target), "/")
+	return strings.Contains(ids.URLHost(target), "/")
 }
 
 func listDeployments() (api.ListResponse, error) {
@@ -60,7 +51,7 @@ func resolve(target string) (api.Deployment, error) {
 		return api.Deployment{}, err
 	}
 	if !isRepo(target) {
-		host := normalizeURL(target)
+		host := ids.URLHost(target)
 		if d := find(list.Deployments, host); d != nil {
 			return *d, nil
 		}
@@ -220,7 +211,7 @@ func cmdDeploy(args []string) error {
 	case target != "":
 		url = target
 	}
-	url = normalizeURL(url)
+	url = ids.URLHost(url)
 	interactive := isTerminal(os.Stdin)
 
 	list, err := listDeployments()
@@ -285,7 +276,7 @@ func deployNew(repo, url, branch string, list api.ListResponse) error {
 			if err != nil {
 				return err
 			}
-			if url = normalizeURL(answer); url == "" {
+			if url = ids.URLHost(answer); url == "" {
 				url = suggestion
 			}
 			if url == "" {
@@ -652,28 +643,14 @@ func cmdList(args []string) error {
 }
 
 func cmdRemove(args []string) error {
-	const use = "berth remove <url or owner/repo> [--yes]"
-	yes := false
-	var targets []string
-	for _, a := range args {
-		switch {
-		case a == "--yes" || a == "-y":
-			yes = true
-		case strings.HasPrefix(a, "-"):
-			return usageError(use)
-		default:
-			targets = append(targets, a)
-		}
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return usageError("berth remove <url or owner/repo>")
 	}
-	if len(targets) != 1 {
-		return usageError(use)
-	}
-	d, err := resolve(targets[0])
+	d, err := resolve(args[0])
 	if err != nil {
 		return err
 	}
-	if !yes {
-		fmt.Printf(`This deletes everything that belongs to https://%s:
+	fmt.Printf(`This deletes everything that belongs to https://%s:
 
   - the running app, its containers and images
   - its Docker volumes and ALL DATA in them, such as its database
@@ -681,10 +658,9 @@ func cmdRemove(args []string) error {
   - its site config, certificate, checkout and deploy key
 
 None of this can be brought back. Type the URL to confirm: `, d.Hostname)
-		line, _ := stdin.ReadString('\n')
-		if normalizeURL(line) != d.Hostname {
-			return errors.New("not confirmed; nothing was removed")
-		}
+	line, _ := stdin.ReadString('\n')
+	if ids.URLHost(line) != d.Hostname {
+		return errors.New("not confirmed; nothing was removed")
 	}
 	if _, err := client.Call[struct{}](api.Remove, api.Target{Hostname: d.Hostname}); err != nil {
 		return err
@@ -694,7 +670,7 @@ None of this can be brought back. Type the URL to confirm: `, d.Hostname)
 }
 
 func cmdConfig(args []string) error {
-	const use = "berth config\n       berth config set <default_domain | projects_dir> <value>"
+	const use = "berth config\n       berth config set default_domain <domain>"
 	var req api.ConfigRequest
 	switch {
 	case len(args) == 0:
@@ -711,7 +687,7 @@ func cmdConfig(args []string) error {
 	if domain == "" {
 		domain = "(none)"
 	}
-	fmt.Printf("default_domain  %s\nprojects_dir    %s\n", domain, r.ProjectsDir)
+	fmt.Printf("default_domain  %s\n", domain)
 	return nil
 }
 
@@ -719,7 +695,7 @@ func cmdMcpKey(args []string) error {
 	const use = "berth mcp-key\n       berth mcp-key add '<public key>'\n       berth mcp-key remove <number>"
 	var req api.McpKeyRequest
 	switch {
-	case len(args) == 0 || (len(args) == 1 && args[0] == "list"):
+	case len(args) == 0:
 	case len(args) >= 2 && args[0] == "add":
 		// The key is three words; accept it quoted or not.
 		req.Add = strings.Join(args[1:], " ")

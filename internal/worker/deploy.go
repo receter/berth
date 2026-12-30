@@ -69,19 +69,15 @@ func (d *deployRun) step(name string) {
 // finish saves the result and frees the deployment. Everything that leaves
 // here is masked.
 func (d *deployRun) finish(ctx context.Context, missing []string, err error) {
-	status, errText := api.DeploySucceeded, ""
+	status, result, errText := api.DeploySucceeded, "ok", ""
 	if err != nil {
-		status, errText = api.DeployFailed, d.masker.Mask(err.Error())
+		status, result, errText = api.DeployFailed, "failed", d.masker.Mask(err.Error())
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			errText = "the deploy took longer than " + deployTimeout.String() + " and was stopped"
 		case ctx.Err() != nil:
 			errText = "interrupted: the worker stopped during this deploy"
 		}
-	}
-	result := "ok"
-	if err != nil {
-		result = "failed"
 	}
 	log.Printf("deploy %d of %s: %s %s", d.id, d.dep.Hostname, result, strings.ReplaceAll(errText, "\n", " | "))
 	if auditErr := d.w.store.Audit("worker", "deploy-result", d.dep.Hostname, result, errText); auditErr != nil {

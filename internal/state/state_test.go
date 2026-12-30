@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/ids"
 )
 
@@ -48,7 +49,7 @@ func TestDeployments(t *testing.T) {
 	if prod.Port != PortMin || dev.Port != PortMin+1 {
 		t.Errorf("ports = %d, %d", prod.Port, dev.Port)
 	}
-	if prod.Project != "isdf-spacequests-io" || dev.Project != "isdf-dev-spacequests-io" || prod.CreatedAt == "" {
+	if prod.Project != "isdf-spacequests-io" || dev.Project != "isdf-dev-spacequests-io" {
 		t.Errorf("projects = %q, %q", prod.Project, dev.Project)
 	}
 	// Two hostnames that turn into the same project name still get different ones.
@@ -76,11 +77,17 @@ func TestDeployments(t *testing.T) {
 	newBranch, _ := ids.ParseBranch("staging")
 	s.SetBranch(dev.Hostname, newBranch)
 	s.SetLiveCommit(prod.Hostname, "abc123")
+	if err := s.SetDefaultDomain("spacequests.io"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Everything survives a restart of the worker.
 	s, err = Open(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := s.DefaultDomain(); got != "spacequests.io" {
+		t.Errorf("default domain after reopening = %q", got)
 	}
 	if d, _ := s.Deployment(prod.Hostname); d.LiveCommit != "abc123" || d.Repo != "receter/isdf" || d.Dir != "/srv/berth/isdf.spacequests.io" {
 		t.Errorf("after reopening: %+v", d)
@@ -109,9 +116,9 @@ func TestDeploys(t *testing.T) {
 		t.Errorf("deploy of an unknown deployment: %v", err)
 	}
 	first, _ := s.StartDeploy(a.Hostname, "fetch")
-	s.FinishDeploy(a.Hostname, Failed, "missing .env values", []string{"A", "B"}, "log")
+	s.FinishDeploy(a.Hostname, api.DeployFailed, "missing .env values", []string{"A", "B"}, "log")
 	d, _ := s.Deployment(a.Hostname)
-	if d.Deploy.ID != first || d.Deploy.Status != Failed || !reflect.DeepEqual(d.Deploy.Missing, []string{"A", "B"}) || d.Deploy.Log != "log" || d.Deploy.FinishedAt == "" {
+	if d.Deploy.ID != first || d.Deploy.Status != api.DeployFailed || !reflect.DeepEqual(d.Deploy.Missing, []string{"A", "B"}) || d.Deploy.Log != "log" || d.Deploy.FinishedAt == "" {
 		t.Errorf("failed deploy = %+v", d.Deploy)
 	}
 	// What a caller gets is a copy.
@@ -124,7 +131,7 @@ func TestDeploys(t *testing.T) {
 	s.SetDeployStep(a.Hostname, "build")
 	s.SetDeployCommit(a.Hostname, "abc123")
 	other, _ := s.StartDeploy(b.Hostname, "fetch")
-	s.FinishDeploy(b.Hostname, Succeeded, "", nil, "")
+	s.FinishDeploy(b.Hostname, api.DeploySucceeded, "", nil, "")
 	if second != first+1 || other != second+1 {
 		t.Errorf("deploy ids = %d, %d, %d; want them to count up", first, second, other)
 	}
@@ -134,10 +141,10 @@ func TestDeploys(t *testing.T) {
 	if n, err := s.FailInterrupted(); n != 1 || err != nil {
 		t.Errorf("FailInterrupted = %d, %v", n, err)
 	}
-	if d, _ = s.Deployment(a.Hostname); d.Deploy.Status != Failed || d.Deploy.Error == "" || d.Deploy.Step != "build" || d.Deploy.Commit != "abc123" {
+	if d, _ = s.Deployment(a.Hostname); d.Deploy.Status != api.DeployFailed || d.Deploy.Error == "" || d.Deploy.Step != "build" || d.Deploy.Commit != "abc123" {
 		t.Errorf("interrupted deploy = %+v", d.Deploy)
 	}
-	if d, _ = s.Deployment(b.Hostname); d.Deploy.Status != Succeeded || d.Deploy.Missing == nil {
+	if d, _ = s.Deployment(b.Hostname); d.Deploy.Status != api.DeploySucceeded {
 		t.Errorf("finished deploy was changed: %+v", d.Deploy)
 	}
 	if next, _ := s.StartDeploy(b.Hostname, "fetch"); next != other+1 {

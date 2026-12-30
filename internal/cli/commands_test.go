@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/ids"
 )
 
 func TestTargets(t *testing.T) {
@@ -15,8 +16,8 @@ func TestTargets(t *testing.T) {
 		"  isdf.spacequests.io\n":      "isdf.spacequests.io",
 		"https://ISDF.SpaceQuests.io/": "isdf.spacequests.io",
 	} {
-		if got := normalizeURL(in); got != want {
-			t.Errorf("normalizeURL(%q) = %q", in, got)
+		if got := ids.URLHost(in); got != want {
+			t.Errorf("URLHost(%q) = %q", in, got)
 		}
 		if isRepo(in) {
 			t.Errorf("%q was taken for a repo", in)

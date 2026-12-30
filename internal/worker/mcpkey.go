@@ -18,6 +18,7 @@ import (
 
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/config"
+	"github.com/receter/berth/internal/rootfile"
 )
 
 // keyOptions is what sshd applies to every key that may start the MCP
@@ -103,14 +104,7 @@ func writeKeys(path string, keys []sshKey) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".berth-tmp"
-	if err := os.WriteFile(tmp, b.Bytes(), 0o644); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return rootfile.Write(path, b.String())
 }
 
 // mcpKey lists the keys that may start the MCP server, after adding or
@@ -148,7 +142,7 @@ func changeKeys(path string, req api.McpKeyRequest) ([]sshKey, error) {
 		keys = append(keys, k)
 	case req.Remove != 0:
 		if req.Remove < 1 || req.Remove > len(keys) {
-			return nil, userErr("there is no key number %d; see \"berth mcp-key list\"", req.Remove)
+			return nil, userErr("there is no key number %d; see \"berth mcp-key\"", req.Remove)
 		}
 		keys = append(keys[:req.Remove-1], keys[req.Remove:]...)
 	default:

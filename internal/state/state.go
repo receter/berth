@@ -1,6 +1,6 @@
-// Package state is what the worker remembers: the deployments, their ports
-// and each one's last deploy, in one JSON file, plus an audit log with one
-// line per action. Only the worker reads and writes them. The data is small,
+// Package state is what the worker remembers: the deployments, their ports,
+// each one's last deploy and the default domain, in one JSON file, plus an
+// audit log with one line per action. Only the worker reads and writes them. The data is small,
 // so every change rewrites the whole file.
 package state
 
@@ -25,13 +25,6 @@ const (
 	PortMax = 20999
 )
 
-// Deploy states.
-const (
-	Running   = api.DeployRunning
-	Succeeded = api.DeploySucceeded
-	Failed    = api.DeployFailed
-)
-
 var ErrNotFound = errors.New("not found")
 
 // Deployment is one app at one URL.
@@ -43,8 +36,7 @@ type Deployment struct {
 	Dir        string  `json:"dir"`     // its folder; the checkout is in Dir/repo
 	Project    string  `json:"project"` // the Compose project name
 	PublicKey  string  `json:"public_key"`
-	LiveCommit string  `json:"live_commit"` // the commit of the containers that were last started
-	CreatedAt  string  `json:"created_at"`
+	LiveCommit string  `json:"live_commit"`      // the commit of the containers that were last started
 	Deploy     *Deploy `json:"deploy,omitempty"` // the most recent deploy
 }
 
@@ -54,15 +46,18 @@ type Deploy struct {
 	Step       string   `json:"step"`
 	Commit     string   `json:"commit"`
 	Error      string   `json:"error"`
-	Missing    []string `json:"missing"` // .env names without a value, if that stopped the deploy
-	Log        string   `json:"log"`     // the end of the output, already masked
+	Missing    []string `json:"missing,omitempty"` // .env names without a value, if that stopped the deploy
+	Log        string   `json:"log"`               // the end of the output, already masked
 	StartedAt  string   `json:"started_at"`
 	FinishedAt string   `json:"finished_at"`
 }
 
 type file struct {
-	LastDeployID int64                  `json:"last_deploy_id"`
-	Deployments  map[string]*Deployment `json:"deployments"`
+	// DefaultDomain is suggested for new deployments: a repo named "shop"
+	// is offered "shop.<default domain>". Empty means no suggestion.
+	DefaultDomain string                 `json:"default_domain"`
+	LastDeployID  int64                  `json:"last_deploy_id"`
+	Deployments   map[string]*Deployment `json:"deployments"`
 }
 
 type Store struct {
@@ -132,6 +127,20 @@ func clone(d *Deployment) Deployment {
 	return c
 }
 
+func (s *Store) DefaultDomain() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.DefaultDomain
+}
+
+// SetDefaultDomain saves the default domain. The caller has validated it.
+func (s *Store) SetDefaultDomain(domain string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.DefaultDomain = domain
+	return s.save()
+}
+
 // Deployment returns the deployment at a hostname, or ErrNotFound.
 func (s *Store) Deployment(hostname string) (Deployment, error) {
 	s.mu.Lock()
@@ -182,7 +191,7 @@ func (s *Store) Create(host ids.Hostname, repo ids.Repo, branch ids.Branch, dir,
 	d := &Deployment{
 		Hostname: host.String(), Repo: repo.String(), Branch: branch.String(),
 		Port: port, Dir: dir, Project: ids.ProjectFor(host, n).String(),
-		PublicKey: publicKey, CreatedAt: now(),
+		PublicKey: publicKey,
 	}
 	s.data.Deployments[d.Hostname] = d
 	if err := s.save(); err != nil {
@@ -229,7 +238,7 @@ func (s *Store) StartDeploy(hostname, step string) (int64, error) {
 		return 0, ErrNotFound
 	}
 	s.data.LastDeployID++
-	d.Deploy = &Deploy{ID: s.data.LastDeployID, Status: Running, Step: step, Missing: []string{}, StartedAt: now()}
+	d.Deploy = &Deploy{ID: s.data.LastDeployID, Status: api.DeployRunning, Step: step, StartedAt: now()}
 	return d.Deploy.ID, s.save()
 }
 
@@ -251,9 +260,6 @@ func (s *Store) SetDeployCommit(hostname, commit string) error {
 
 // FinishDeploy saves the result. The log must already be masked.
 func (s *Store) FinishDeploy(hostname, status, errText string, missing []string, log string) error {
-	if missing == nil {
-		missing = []string{}
-	}
 	return s.update(hostname, func(d *Deployment) {
 		if d.Deploy != nil {
 			d.Deploy.Status, d.Deploy.Error, d.Deploy.Missing = status, errText, missing
@@ -269,8 +275,8 @@ func (s *Store) FailInterrupted() (int, error) {
 	defer s.mu.Unlock()
 	n := 0
 	for _, d := range s.data.Deployments {
-		if d.Deploy != nil && d.Deploy.Status == Running {
-			d.Deploy.Status, d.Deploy.FinishedAt = Failed, now()
+		if d.Deploy != nil && d.Deploy.Status == api.DeployRunning {
+			d.Deploy.Status, d.Deploy.FinishedAt = api.DeployFailed, now()
 			d.Deploy.Error = "interrupted: the worker stopped during this deploy"
 			n++
 		}

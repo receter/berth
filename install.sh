@@ -7,8 +7,8 @@
 #
 #   sudo BERTH_BINARY=./berth-linux-amd64 bash install.sh
 #
-# Running it again updates Berth. Config, projects and running apps are left
-# alone. The script never changes SSH, firewall rules or existing nginx sites.
+# Running it again updates Berth. Settings, deployments and running apps are
+# left alone. The script never changes SSH, firewall rules or existing nginx sites.
 set -euo pipefail
 
 REPO="receter/berth"
@@ -109,7 +109,7 @@ main() {
   "$tmp/berth" version >/dev/null || fail "the binary does not run on this machine"
 
   # 4. Put it in place and hand over to "berth setup", which writes the
-  # config and service and restarts the worker. Running apps are Docker
+  # service and restarts the worker. Running apps are Docker
   # containers and keep running throughout. If the new version does not
   # start, the previous one comes back.
   previous=""

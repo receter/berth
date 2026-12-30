@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/receter/berth/internal/ids"
+	"github.com/receter/berth/internal/rootfile"
 )
 
 const (
@@ -155,12 +156,12 @@ func Install(ctx context.Context, path, content string) (output string, err erro
 	if existed && string(old) == content {
 		return "", nil
 	}
-	if err := write(path, content); err != nil {
+	if err := rootfile.Write(path, content); err != nil {
 		return "", err
 	}
 	if out, err := command(ctx, "nginx", "-t"); err != nil {
 		if existed {
-			err = errors.Join(err, write(path, string(old)))
+			err = errors.Join(err, rootfile.Write(path, string(old)))
 		} else {
 			err = errors.Join(err, os.Remove(path))
 		}
@@ -183,19 +184,6 @@ func Remove(ctx context.Context, path string) (output string, err error) {
 		return out, fmt.Errorf("nginx -t failed after removing %s, so nginx was not reloaded: %w", filepath.Base(path), err)
 	}
 	return command(ctx, "systemctl", "reload", "nginx")
-}
-
-// write replaces a file by renaming a new one over it. The temporary name
-// does not end in .conf, so nginx never loads it.
-func write(path, content string) error {
-	tmp := path + ".berth-tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 func command(ctx context.Context, name string, args ...string) (string, error) {

@@ -52,13 +52,12 @@ The worker accepts requests only through a local Unix socket. The command line u
 
 | Path on the server | Contents | Access |
 | --- | --- | --- |
-| `<projects_dir>/<hostname>/repo` | Checked-out code | `berth-git` |
-| `<projects_dir>/<hostname>/repo/.env` | Port, Compose project name and secrets | Root only |
-| `<projects_dir>/<hostname>/env.deployed` | The secrets as the running app got them, for masking logs | Root only |
-| `<projects_dir>/<hostname>/deploy_key` | Deploy key | `berth-git` |
+| `/srv/berth/<hostname>/repo` | Checked-out code | `berth-git` |
+| `/srv/berth/<hostname>/repo/.env` | Port, Compose project name and secrets | Root only |
+| `/srv/berth/<hostname>/env.deployed` | The secrets as the running app got them, for masking logs | Root only |
+| `/srv/berth/<hostname>/deploy_key` | Deploy key | `berth-git` |
 | `/etc/nginx/conf.d/berth-<hostname>.conf` | Site config | Root |
-| `/etc/berth/config.toml` | Settings | Root |
-| `/var/lib/berth/state.json` | Deployments, ports and each one’s last deploy | Root only |
+| `/var/lib/berth/state.json` | Deployments, ports, each one’s last deploy and the default domain | Root only |
 | `/var/lib/berth/audit.log` | One line per action | Root only |
 
 Each deployment’s folder is named after its hostname, such as `/srv/berth/isdf.spacequests.io`. The checkout has its own subfolder to keep the deploy key out of git and Docker builds.
@@ -68,12 +67,7 @@ Berth uses two system users, however many deployments there are. Neither can use
 - **`berth-mcp`** runs the MCP server and has no access to the deployment folders. It can log in over SSH, but only with keys that are restricted to starting the MCP server.
 - **`berth-git`** fetches code and owns the checkouts, so `git` never runs as root. It cannot log in.
 
-The config file has two settings that matter day to day. The worker reads them on every deploy, so edits need no restart.
-
-| Setting | Default | Effect of a change |
-| --- | --- | --- |
-| `projects_dir` | `/srv/berth` | New deployments only; existing ones keep their saved path |
-| `default_domain` | Empty | Only changes the URL suggested for new deployments |
+Berth has no config file and one setting, `default_domain`. It is empty at first, is changed with `berth config set default_domain <domain>`, and only changes the URL suggested for new deployments. The deployment folders are always in `/srv/berth`; to keep them on another disk, mount it there.
 
 Every checkout folder is called `repo`, and Compose names containers and volumes after the folder. Berth therefore sets a unique `COMPOSE_PROJECT_NAME` in each `.env`, made from the hostname, such as `isdf-spacequests-io`. If that name is taken, it adds a number.
 
@@ -91,6 +85,7 @@ Every repo has a `compose.yml` that follows this pattern:
 services:
   app:
     build: .
+    init: true
     restart: unless-stopped
     ports:
       - "127.0.0.1:${APP_PORT}:3000"
@@ -145,7 +140,7 @@ One command, `berth deploy`, handles both the first deploy and every update. The
 | Read logs | `berth logs <target>` | `logs` | Last 200 lines, secrets masked |
 | List deployments | `berth list` | `list_deployments` | Repo, URL, branch, commit and health |
 | Remove a deployment | `berth remove <target>` | None | After a warning, deletes the app, its site and certificate, its data and its secrets |
-| Change a setting | `berth config set default_domain <domain>` | None | The new value |
+| Set the default domain | `berth config set default_domain <domain>` | None | The new value |
 | Allow an agent’s SSH key | `berth mcp-key add <public key>` | None | The keys that may start the MCP server |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
@@ -277,10 +272,10 @@ The script:
 `berth setup`:
 
 1. Asks no questions. The default domain is set afterwards with `berth config set`.
-2. Creates the `berth-mcp` and `berth-git` users, folders, config file and the worker’s systemd service, and pins GitHub’s SSH host key.
+2. Creates the `berth-mcp` and `berth-git` users, folders and the worker’s systemd service, and pins GitHub’s SSH host key.
 3. Starts the worker and prints how to connect Claude Code: the command that allows an SSH key to use MCP, and the command to run on the dev machine.
 
-Running the script again updates the binary and restarts the tool. Config, projects and running apps are left alone. If the new version doesn’t start, the script restores the previous one.
+Running the script again updates the binary and restarts the tool. Settings, deployments and running apps are left alone. If the new version doesn’t start, the script restores the previous one.
 
 The script never changes SSH settings, firewall rules or nginx sites that were there before it. It lists the ports the provider’s firewall should allow, to be set by hand, because an automatic mistake there could lock you out.
 

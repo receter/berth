@@ -329,7 +329,7 @@ On the server, with `sudo`:
 | `berth logs <target>` | The last 200 lines of app output |
 | `berth env <target> [...]` | Shows or sets [secrets](#secrets) |
 | `berth remove <target>` | Deletes a deployment and all its data |
-| `berth config` | Shows the settings |
+| `berth config` | Shows the default domain |
 | `berth config set default_domain <domain>` | Changes the domain that URLs are suggested under |
 | `berth mcp-key [add <key> \| remove <number>]` | Shows or changes which SSH keys an agent may use |
 | `berth setup` | Repairs Berth's own files and restarts its service |
@@ -372,8 +372,7 @@ On a dev machine, `npx @receter/berth` fetches the current version by itself.
 | --- | --- |
 | `/srv/berth/<url>/repo` | The checkout of a deployment, with its `.env` |
 | `/srv/berth/<url>/deploy_key` | Its deploy key |
-| `/etc/berth/config.toml` | Settings |
-| `/var/lib/berth/state.json` | The list of deployments and their deploys |
+| `/var/lib/berth/state.json` | The list of deployments and their deploys, and the default domain |
 | `/var/lib/berth/audit.log` | Every action, with its time and whether a person or the agent asked for it |
 | `/etc/nginx/conf.d/berth-<url>.conf` | The nginx site of a deployment |
 | `/etc/letsencrypt/live/<url>/` | Its certificate |

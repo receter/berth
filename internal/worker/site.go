@@ -48,7 +48,7 @@ func (d *deployRun) setupSite(ctx context.Context) error {
 		fmt.Fprintf(d.log, "testing that Let's Encrypt can reach %s\n", host)
 		if err := certbot("--dry-run"); err != nil {
 			return fmt.Errorf("the app runs, but Let's Encrypt cannot reach http://%s/ from the internet yet, so no certificate was requested. "+
-				"Point the DNS record of %s to %s, and make sure the firewall allows port 80. Then run: sudo berth deploy --url %s",
+				"Point the DNS record of %s to %s, and make sure the firewall allows port 80. Then run: sudo berth deploy %s",
 				host, host, serverAddresses(), host)
 		}
 		fmt.Fprintf(d.log, "requesting the certificate for %s\n", host)

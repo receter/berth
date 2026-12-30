@@ -1,5 +1,5 @@
-// Package api holds the messages that the command line, and later the MCP
-// server, exchange with the worker over its Unix socket. Each action is a
+// Package api holds the messages that the command line and the MCP server
+// exchange with the worker over its Unix socket. Each action is a
 // POST of JSON to /v1/<action>. A deployment is always named by its
 // hostname. No message ever carries a secret value back from the worker.
 package api
@@ -133,7 +133,7 @@ type ListResponse struct {
 	DefaultDomain string       `json:"default_domain"`
 }
 
-// ConfigRequest reads the settings, or changes one first.
+// ConfigRequest reads the one setting, default_domain, or changes it first.
 type ConfigRequest struct {
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value"`
@@ -157,6 +157,5 @@ type McpKeyInfo struct {
 }
 
 type ConfigResponse struct {
-	ProjectsDir   string `json:"projects_dir"`
 	DefaultDomain string `json:"default_domain"`
 }

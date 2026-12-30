@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/receter/berth/internal/api"
-	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/envfile"
 	"github.com/receter/berth/internal/ids"
 	"github.com/receter/berth/internal/nginx"
@@ -61,7 +59,7 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 	w.admin.Lock()
 	defer w.admin.Unlock()
 
-	if existing, err := w.deployment(host.String()); err == nil {
+	if existing, err := w.load(host); err == nil {
 		if existing.repo != repo {
 			return none, userErr("%s is already the URL of a deployment of %s", host, existing.repo)
 		}
@@ -78,20 +76,16 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 			if err != nil {
 				return none, err
 			}
-			if existing, err = w.deployment(host.String()); err != nil {
+			if existing, err = w.load(host); err != nil {
 				return none, err
 			}
 		}
 		return w.info(ctx, existing, false), nil
-	} else if _, notFound := w.store.Deployment(host.String()); !errors.Is(notFound, state.ErrNotFound) {
+	} else if !errors.Is(err, state.ErrNotFound) {
 		return none, err
 	}
 
-	cfg, err := config.Load(w.configPath)
-	if err != nil {
-		return none, err
-	}
-	dir := filepath.Join(cfg.ProjectsDir, host.String())
+	dir := filepath.Join(w.projectsDir, host.String())
 	if exists(dir) {
 		return none, userErr("%s already exists, but Berth has no deployment for it; move it away first", dir)
 	}
@@ -157,7 +151,7 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 	}
 	done = true
 
-	created, err := w.deployment(host.String())
+	created, err := w.load(host)
 	if err != nil {
 		return none, err
 	}
@@ -177,14 +171,14 @@ func (w *Worker) info(ctx context.Context, d deployment, withLog bool) api.Deplo
 			ID: dp.ID, Status: dp.Status, Step: dp.Step, Commit: dp.Commit, Error: dp.Error,
 			Missing: dp.Missing, StartedAt: dp.StartedAt, FinishedAt: dp.FinishedAt,
 		}
-		if withLog && dp.Status == state.Failed {
+		if withLog && dp.Status == api.DeployFailed {
 			out.Deploy.Log = lastLines(dp.Log, 40)
 		}
 	}
 	// Status is polled during a deploy. Asking the app each time would fill
 	// its log with requests while it is being replaced anyway.
 	switch {
-	case d.Deploy != nil && d.Deploy.Status == state.Running:
+	case d.Deploy != nil && d.Deploy.Status == api.DeployRunning:
 		out.Health = api.HealthDeploying
 	case d.LiveCommit == "":
 		out.Health = api.HealthNotDeployed
@@ -325,10 +319,6 @@ func (w *Worker) status(ctx context.Context, req api.Target) (api.StatusResponse
 }
 
 func (w *Worker) list(ctx context.Context, _ struct{}) (api.ListResponse, error) {
-	cfg, err := config.Load(w.configPath)
-	if err != nil {
-		return api.ListResponse{}, err
-	}
 	saved := w.store.Deployments()
 	out := make([]api.Deployment, len(saved))
 	var wg sync.WaitGroup
@@ -344,7 +334,7 @@ func (w *Worker) list(ctx context.Context, _ struct{}) (api.ListResponse, error)
 		}()
 	}
 	wg.Wait()
-	return api.ListResponse{Deployments: out, DefaultDomain: cfg.DefaultDomain}, nil
+	return api.ListResponse{Deployments: out, DefaultDomain: w.store.DefaultDomain()}, nil
 }
 
 func (w *Worker) logs(ctx context.Context, req api.Target) (api.LogsResponse, error) {
@@ -427,27 +417,25 @@ func (w *Worker) remove(ctx context.Context, req api.Target) (struct{}, error) {
 	return struct{}{}, w.store.Delete(d.Hostname)
 }
 
-// config returns the settings, after changing one if asked to.
+// config returns the one setting, after changing it if asked to.
 func (w *Worker) config(ctx context.Context, req api.ConfigRequest) (api.ConfigResponse, error) {
 	var none api.ConfigResponse
 	switch req.Key {
 	case "":
-	case "default_domain", "projects_dir":
-		if err := config.Set(w.configPath, req.Key, req.Value); err != nil {
-			return none, userError{err.Error()}
-		}
-		if req.Key == "projects_dir" {
-			// berth-git must be able to enter it.
-			if err := os.MkdirAll(req.Value, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-				return none, err
+	case "default_domain":
+		domain := ""
+		if req.Value != "" {
+			host, err := ids.ParseHostname(req.Value)
+			if err != nil {
+				return none, userErr(`default_domain must be a domain such as "example.com", or empty`)
 			}
+			domain = host.String()
+		}
+		if err := w.store.SetDefaultDomain(domain); err != nil {
+			return none, err
 		}
 	default:
-		return none, userErr("unknown setting %q; the settings are default_domain and projects_dir", req.Key)
+		return none, userErr("unknown setting %q; the only setting is default_domain", req.Key)
 	}
-	cfg, err := config.Load(w.configPath)
-	if err != nil {
-		return none, err
-	}
-	return api.ConfigResponse{ProjectsDir: cfg.ProjectsDir, DefaultDomain: cfg.DefaultDomain}, nil
+	return api.ConfigResponse{DefaultDomain: w.store.DefaultDomain()}, nil
 }

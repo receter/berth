@@ -21,7 +21,7 @@ On the server (run with sudo):
   berth logs <target>                 Last 200 lines of app output
   berth env <target> [...]            Show or set .env values (see below)
   berth remove <target>               Delete a deployment and its data
-  berth config [set <name> <value>]   Show or change default_domain and projects_dir
+  berth config [set default_domain <domain>]  Show or change the domain suggested for new URLs
   berth mcp-key [add <key> | remove <n>]  Show or change which SSH keys an agent may connect with
   berth setup                         Set up or repair Berth itself
 

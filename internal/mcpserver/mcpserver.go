@@ -15,6 +15,7 @@ import (
 	"github.com/receter/berth/guides"
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/client"
+	"github.com/receter/berth/internal/ids"
 )
 
 const instructions = `Berth deploys trusted Docker Compose projects from GitHub to this server, each at its own HTTPS URL.
@@ -76,13 +77,6 @@ func New(version string) *mcp.Server {
 		Annotations: readOnly,
 	}, getGuide)
 	return s
-}
-
-// hostname accepts a URL as people write it. The worker validates it.
-func hostname(url string) string {
-	s := strings.ToLower(strings.TrimSpace(url))
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-	return strings.TrimSuffix(s, "/")
 }
 
 type urlInput struct {
@@ -157,7 +151,7 @@ type createOutput struct {
 }
 
 func createDeployment(ctx context.Context, _ *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, createOutput, error) {
-	d, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: in.Repo, Hostname: hostname(in.URL), Branch: in.Branch})
+	d, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: in.Repo, Hostname: ids.URLHost(in.URL), Branch: in.Branch})
 	if err != nil {
 		return nil, createOutput{}, err
 	}
@@ -175,7 +169,7 @@ type deployOutput struct {
 }
 
 func deploy(ctx context.Context, _ *mcp.CallToolRequest, in urlInput) (*mcp.CallToolResult, deployOutput, error) {
-	r, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: hostname(in.URL)})
+	r, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: ids.URLHost(in.URL)})
 	if err != nil {
 		return nil, deployOutput{}, err
 	}
@@ -189,7 +183,7 @@ type statusOutput struct {
 }
 
 func status(ctx context.Context, _ *mcp.CallToolRequest, in urlInput) (*mcp.CallToolResult, statusOutput, error) {
-	r, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: hostname(in.URL)})
+	r, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: ids.URLHost(in.URL)})
 	if err != nil {
 		return nil, statusOutput{}, err
 	}
@@ -201,7 +195,7 @@ type logsOutput struct {
 }
 
 func logs(ctx context.Context, _ *mcp.CallToolRequest, in urlInput) (*mcp.CallToolResult, logsOutput, error) {
-	r, err := client.Call[api.LogsResponse](api.Logs, api.Target{Hostname: hostname(in.URL)})
+	r, err := client.Call[api.LogsResponse](api.Logs, api.Target{Hostname: ids.URLHost(in.URL)})
 	if err != nil {
 		return nil, logsOutput{}, err
 	}
@@ -222,7 +216,7 @@ type envOutput struct {
 }
 
 func setEnv(ctx context.Context, _ *mcp.CallToolRequest, in envInput) (*mcp.CallToolResult, envOutput, error) {
-	r, err := client.Call[api.EnvResponse](api.Env, api.EnvRequest{Hostname: hostname(in.URL), Set: in.Set, Generate: in.Generate, Unset: in.Unset})
+	r, err := client.Call[api.EnvResponse](api.Env, api.EnvRequest{Hostname: ids.URLHost(in.URL), Set: in.Set, Generate: in.Generate, Unset: in.Unset})
 	if err != nil {
 		return nil, envOutput{}, err
 	}

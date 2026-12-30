@@ -11,6 +11,15 @@ import (
 	"strings"
 )
 
+// URLHost takes a URL as people paste it and returns the hostname in it.
+// Hostnames ignore case, so it is lowered. The result is not validated;
+// ParseHostname does that.
+func URLHost(url string) string {
+	s := strings.ToLower(strings.TrimSpace(url))
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
+	return strings.TrimSuffix(s, "/")
+}
+
 // Hostname is the address of a deployment, such as "isdf.spacequests.io". It
 // identifies the deployment and names its folder and nginx config.
 type Hostname struct{ s string }
@@ -67,9 +76,6 @@ func (r Repo) String() string {
 	}
 	return r.owner + "/" + r.name
 }
-
-// Name is the part after the slash.
-func (r Repo) Name() string { return r.name }
 
 // SSH is the address git fetches from.
 func (r Repo) SSH() string { return "git@github.com:" + r.String() + ".git" }

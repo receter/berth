@@ -29,10 +29,10 @@ import (
 )
 
 type Worker struct {
-	store      *state.Store
-	configPath string
-	keysPath   string          // the authorized_keys file of berth-mcp
-	ctx        context.Context // cancelled when the worker stops
+	store       *state.Store
+	projectsDir string          // holds one folder per deployment
+	keysPath    string          // the authorized_keys file of berth-mcp
+	ctx         context.Context // cancelled when the worker stops
 
 	admin   sync.Mutex      // serializes create and remove
 	mu      sync.Mutex      // guards busy
@@ -57,12 +57,8 @@ func Run() error {
 		return errors.New("the worker must run as root; systemd starts it as berth-worker.service")
 	}
 	log.SetFlags(0) // the journal adds the time
-	if _, err := config.Load(config.Path); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(config.StateDir, 0o755); err != nil {
-		return err
-	}
+	// Setup creates the state folder and the berth-mcp user, and systemd
+	// creates the folder of the socket.
 	store, err := state.Open(config.StateDir)
 	if err != nil {
 		return err
@@ -73,9 +69,6 @@ func Run() error {
 		log.Printf("marked %d interrupted deploy(s) as failed", n)
 	}
 
-	if err := os.MkdirAll(config.SocketDir, 0o755); err != nil {
-		return err
-	}
 	if c, err := net.DialTimeout("unix", config.Socket, time.Second); err == nil {
 		c.Close()
 		return errors.New("another worker is already listening on " + config.Socket)
@@ -87,19 +80,21 @@ func Run() error {
 	}
 	// Root, and the group of berth-mcp so that the MCP server can connect.
 	// Who connected decides what they may do; see callerOf.
-	mode := os.FileMode(0o600)
-	if u, err := user.Lookup(config.McpUser); err == nil {
-		if gid, err := strconv.Atoi(u.Gid); err == nil && os.Chown(config.Socket, 0, gid) == nil {
-			mode = 0o660
-		}
+	mcp, err := user.Lookup(config.McpUser)
+	if err != nil {
+		return err
 	}
-	if err := os.Chmod(config.Socket, mode); err != nil {
+	gid, err := strconv.Atoi(mcp.Gid)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(os.Chown(config.Socket, 0, gid), os.Chmod(config.Socket, 0o660)); err != nil {
 		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	w := &Worker{store: store, configPath: config.Path, keysPath: config.McpAuthorizedKeys, ctx: ctx, busy: map[string]bool{}}
+	w := &Worker{store: store, projectsDir: config.ProjectsDir, keysPath: config.McpAuthorizedKeys, ctx: ctx, busy: map[string]bool{}}
 	srv := &http.Server{
 		Handler:           w.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -277,7 +272,7 @@ func describe(req any) (target, detail string) {
 		}
 		return "-", "list keys"
 	case api.ConfigRequest:
-		if r.Key == "default_domain" || r.Key == "projects_dir" {
+		if r.Key == "default_domain" {
 			return "-", "set " + r.Key
 		}
 		return "-", ""
@@ -317,10 +312,16 @@ func (w *Worker) deployment(raw string) (deployment, error) {
 	if err != nil {
 		return deployment{}, userError{err.Error()}
 	}
-	saved, err := w.store.Deployment(host.String())
+	d, err := w.load(host)
 	if errors.Is(err, state.ErrNotFound) {
 		return deployment{}, userErr("there is no deployment at %s", host)
 	}
+	return d, err
+}
+
+// load returns the deployment at a hostname, or state.ErrNotFound.
+func (w *Worker) load(host ids.Hostname) (deployment, error) {
+	saved, err := w.store.Deployment(host.String())
 	if err != nil {
 		return deployment{}, err
 	}
