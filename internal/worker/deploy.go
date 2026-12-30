@@ -133,9 +133,9 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	if tracked != "" {
 		return nil, errors.New(".env is committed to git; remove it with \"git rm --cached .env\", add it to .gitignore and change any secrets it held")
 	}
-	// The local branch is always called "main"; what it holds is the
-	// deployment's branch.
-	if err := run(d.git(ctx, u, "checkout", "--quiet", "--force", "-B", "main", "FETCH_HEAD"), d.log); err != nil {
+	// No local branch: its name would have to be made up, and "git status"
+	// in the checkout would then show a branch the deployment may not track.
+	if err := run(d.git(ctx, u, "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"), d.log); err != nil {
 		return nil, err
 	}
 	commit, err := d.gitOutput(ctx, u, "rev-parse", "HEAD")
