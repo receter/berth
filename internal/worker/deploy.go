@@ -112,7 +112,7 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	// 1. Fetch the deployment's branch as berth-git. Testing the key and the
 	// branch first gives a clear answer about which of the two is wrong.
 	d.step(api.StepFetch)
-	if access, err := checkAccess(ctx, dep); err != nil {
+	if access, err := checkAccess(ctx, dep, d.log); err != nil {
 		return nil, err
 	} else if !access.OK {
 		return nil, errors.New(access.Message)
@@ -173,6 +173,9 @@ func (d *deployRun) run(ctx context.Context) (missing []string, err error) {
 	// 3. Build. If this fails, the old version keeps running.
 	d.step(api.StepBuild)
 	if err := run(d.compose(ctx, "build"), d.log); err != nil {
+		if dep.LiveCommit == "" {
+			return nil, errors.New("the build failed (see the log)")
+		}
 		return nil, errors.New("the build failed; the previous version keeps running")
 	}
 
@@ -252,7 +255,9 @@ func (d *deployRun) repoProblems(ctx context.Context) ([]string, error) {
 	var config bytes.Buffer
 	cmd.Stdout = &config
 	if err := cmd.Run(); err != nil {
-		return nil, errors.New("docker compose could not read compose.yml; run \"berth check .\" in the repo on your dev machine to see why")
+		// With --quiet, Compose prints what is wrong and not the config.
+		return nil, fmt.Errorf("docker compose could not read compose.yml. Run \"berth check .\" in the repo on your dev machine to see why. "+
+			"If it passes there, run \"sudo docker compose config --quiet\" in %s on the server", repoDir(d.dep.Dir))
 	}
 	dockerignore, err := readRepoFile(d.dep.Dir, ".dockerignore")
 	if err != nil {

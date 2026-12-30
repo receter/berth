@@ -270,9 +270,12 @@ func readEnvFile(projectDir, rel string) (map[string]string, error) {
 	if info, err := f.Stat(); err != nil || !os.SameFile(entry, info) {
 		return nil, notOurs
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(f, envfile.MaxFile+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > envfile.MaxFile {
+		return nil, fmt.Errorf("%s is larger than 1 MB, which Berth never writes; repair it by hand", filepath.Base(rel))
 	}
 	return envfile.Parse(data)
 }

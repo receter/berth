@@ -46,8 +46,10 @@ const (
 
 // What can be wrong when the repo is not reachable.
 const (
-	ProblemKey    = "key"
-	ProblemBranch = "branch"
+	ProblemKey = "key"
+	// GitHub was not reached at all, or its host key is not the pinned one.
+	ProblemUnreachable = "unreachable"
+	ProblemBranch      = "branch"
 )
 
 type Error struct {
@@ -95,7 +97,7 @@ type DeployInfo struct {
 // AccessResponse says whether the deploy key works and the branch exists.
 type AccessResponse struct {
 	OK      bool   `json:"ok"`
-	Problem string `json:"problem,omitempty"` // ProblemKey or ProblemBranch
+	Problem string `json:"problem,omitempty"` // one of the Problem values
 	Message string `json:"message,omitempty"`
 }
 

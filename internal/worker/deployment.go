@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,10 @@ func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
 }
+
+// hasCert tells whether Certbot holds a certificate for a hostname. Tests
+// change it.
+var hasCert = func(host ids.Hostname) bool { return exists(nginx.CertPath(host)) }
 
 // create adds a deployment: a folder, a deploy key, a port and an empty
 // checkout. Nothing is fetched yet, because the key must be added to GitHub
@@ -80,11 +85,11 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 		if existing.repo != repo {
 			return none, userErr("%s is already the URL of a deployment of %s", host, existing.repo)
 		}
+		if existing.LiveCommit != "" {
+			return none, userErr("%s is already deployed, from the branch %q. To update it, deploy that URL; a new deployment needs a URL of its own",
+				host, existing.branch)
+		}
 		if req.Branch != "" && existing.branch != branch {
-			if existing.LiveCommit != "" {
-				return none, userErr("%s is deployed from the branch %q, and a deployment keeps its branch. Add another deployment for %q",
-					host, existing.branch, branch)
-			}
 			if !w.lock(host.String()) {
 				return none, errBusy
 			}
@@ -105,6 +110,12 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 	dir := filepath.Join(w.projectsDir, host.String())
 	if exists(dir) {
 		return none, userErr("%s already exists, but Berth has no deployment for it; move it away first", dir)
+	}
+	// Berth would serve the new app with that certificate, and delete it
+	// when the deployment is removed.
+	if hasCert(host) {
+		return none, userErr("this server already has a certificate for %s, but Berth has no deployment for it. "+
+			"If another site uses the URL, remove its nginx config first, then the certificate with: sudo certbot delete --cert-name %s", host, host)
 	}
 	u, err := lookupGitUser()
 	if err != nil {
@@ -214,30 +225,66 @@ func (w *Worker) access(ctx context.Context, req api.Target) (api.AccessResponse
 	if err != nil {
 		return api.AccessResponse{}, err
 	}
-	return checkAccess(ctx, d)
+	return checkAccess(ctx, d, io.Discard)
 }
 
-func checkAccess(ctx context.Context, d deployment) (api.AccessResponse, error) {
+// checkAccess asks GitHub for the branch. What git and ssh print goes to
+// log; it holds no secrets.
+func checkAccess(ctx context.Context, d deployment, log io.Writer) (api.AccessResponse, error) {
 	u, err := lookupGitUser()
 	if err != nil {
 		return api.AccessResponse{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	// With --exit-code, git ends with 2 if it reached the repo but found no
-	// such branch.
-	err = run(gitCmd(ctx, u, d.Dir, "ls-remote", "--exit-code", "origin", d.branch.Ref()), nil)
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
+	var out bytes.Buffer
+	err = run(gitCmd(ctx, u, d.Dir, "ls-remote", "--exit-code", "origin", d.branch.Ref()), io.MultiWriter(&out, log))
+	if err == nil {
 		return api.AccessResponse{OK: true}, nil
-	case errors.As(err, &exit) && exit.ExitCode() == 2:
-		return api.AccessResponse{Problem: api.ProblemBranch,
-			Message: fmt.Sprintf("the repo %s has no branch named %q", d.repo, d.branch)}, nil
-	default:
-		return api.AccessResponse{Problem: api.ProblemKey,
-			Message: fmt.Sprintf("GitHub did not let this server read %s. Check that the deploy key is added at %s and that the repo name is right", d.repo, d.repo.KeysURL())}, nil
 	}
+	code := -1
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	}
+	resp := api.AccessResponse{Problem: accessProblem(code, out.String())}
+	switch resp.Problem {
+	case api.ProblemBranch:
+		resp.Message = fmt.Sprintf("the repo %s has no branch named %q", d.repo, d.branch)
+	case api.ProblemKey:
+		resp.Message = fmt.Sprintf("GitHub did not let this server read %s. Check that the deploy key is added at %s and that the repo name is right", d.repo, d.repo.KeysURL())
+	default:
+		resp.Message = fmt.Sprintf("this server could not reach %s on GitHub, and the deploy key was not the reason: %s", d.repo, lastLine(out.String()))
+	}
+	return resp, nil
+}
+
+// accessProblem tells why "git ls-remote --exit-code" failed. Git ends with
+// 2 if it reached the repo but found no such branch. GitHub answers a key it
+// does not know with "Permission denied", and a key of another repo with
+// "Repository not found". Anything else never got as far as the key: no
+// network, GitHub down, or a host key that is not the pinned one.
+func accessProblem(exitCode int, output string) string {
+	switch {
+	case exitCode == 2:
+		return api.ProblemBranch
+	case strings.Contains(output, "Permission denied") || strings.Contains(output, "Repository not found"):
+		return api.ProblemKey
+	}
+	return api.ProblemUnreachable
+}
+
+// lastLine returns the last line of command output that says something,
+// which for git and ssh is the cause.
+func lastLine(output string) string {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" && !strings.HasPrefix(l, "fatal: Could not read from remote repository") &&
+			!strings.HasPrefix(l, "Please make sure") && !strings.HasPrefix(l, "and the repository exists") {
+			return l
+		}
+	}
+	return "git gave no reason"
 }
 
 func (w *Worker) env(ctx context.Context, req api.EnvRequest) (api.EnvResponse, error) {
@@ -431,7 +478,10 @@ func (w *Worker) remove(ctx context.Context, req api.Target) (struct{}, error) {
 		return struct{}{}, fmt.Errorf("%w: %s", err, out)
 	}
 	if exists(nginx.CertPath(d.host)) {
-		if err := runQuiet(rootCmd(ctx, "/", "certbot", "delete", "--non-interactive", "--cert-name", d.host.String())); err != nil {
+		certbotMu.Lock()
+		err := runQuiet(rootCmd(ctx, "/", "certbot", "delete", "--non-interactive", "--cert-name", d.host.String()))
+		certbotMu.Unlock()
+		if err != nil {
 			return struct{}{}, err
 		}
 	}

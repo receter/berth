@@ -42,7 +42,7 @@ The worker runs as root, so these are not optional:
 | An agent may set only `.env` names from `.env.example` | Names such as `NODE_OPTIONS` or `COMPOSE_PROFILES` are instructions, and let a key holder run code in an app and read its secrets. Accepted: the agent deploys once before it can set values, because the names come from the checkout. Decided 2026-12-30. |
 | No Docker access for `berth-git` or `berth-mcp` | Membership of the `docker` group is effectively root. |
 | Deployments identified by their URL | A repo can have several, such as production and dev, and the URL is the name people already use. |
-| One shared `berth-git` user, not one per deployment | Fewer moving parts, and no 32-character limit on names. Accepted: a flaw in git or ssh could expose the read-only keys of other deployments. Decided 2026-12-28, "for now". |
+| One shared `berth-git` user, not one per deployment | Fewer moving parts, and no 32-character limit on names. Accepted: `berth-git` owns every checkout, and root's Docker builds from them. A flaw in git or ssh that runs code as `berth-git` could therefore reach the read-only keys of all deployments, and root at the next deploy. Decided 2026-12-28, "for now". |
 | Checkout in `<hostname>/repo`, with the deploy key beside it | Mixing them could copy the key into an image or let `git clean` delete it. |
 | nginx configs in `/etc/nginx/conf.d` | nginx loads them as root, so they must not sit in a folder a less privileged user owns. A dangling symlink would also block reloads for every site. |
 | `/srv/berth`, not `/var/www` | Web servers traditionally serve files from `/var/www`. A wrong root there could expose `.env` files and keys. |
@@ -88,6 +88,7 @@ The template is in `internal/nginx/nginx.go`, and its test pins the output. It i
 1. Check that `main` is what should ship, then push a tag such as `v0.2.0`.
 2. `.github/workflows/release.yml` tests, builds, creates the GitHub release that `install.sh` downloads from, and publishes the six npm packages with the same version.
 
+- Only plain versions such as `0.2.0` can be released. A tag with a suffix, such as `v0.2.0-rc.1`, fails at the build step and publishes nothing, because GitHub would still mark its release as the latest, which `install.sh` installs.
 - `scripts/build-release.sh <version>` builds the same files into `dist/` without publishing anything.
 - npm knows the workflow by its file name. Renaming `release.yml` breaks publishing until the trusted publisher of each package is replaced.
 - A new platform needs a line in `scripts/build-release.sh`, an entry in `npm/berth/package.json`, one publish by hand and its own trusted publisher.

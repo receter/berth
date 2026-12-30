@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/envfile"
 	"github.com/receter/berth/internal/ids"
 )
 
@@ -304,5 +305,17 @@ func TestDescribeKeepsValuesOut(t *testing.T) {
 	}
 	if _, detail := describe(api.ConfigRequest{Key: "bad\nkey", Value: "x"}); detail != "" {
 		t.Errorf("describe(config) = %q", detail)
+	}
+}
+
+// A .env that is longer than Berth writes is not read in part.
+func TestEnvThatIsTooLongIsRefused(t *testing.T) {
+	dir := project(t)
+	long := "# " + strings.Repeat("x", envfile.MaxFile) + "\nA='b'\n"
+	if err := os.WriteFile(filepath.Join(dir, "repo", ".env"), []byte(long), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vars, err := readEnv(dir); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("readEnv of a file that is too long = %v, %v", vars, err)
 	}
 }

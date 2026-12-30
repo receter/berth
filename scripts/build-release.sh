@@ -12,7 +12,9 @@
 set -euo pipefail
 
 version="${1:-}"
-if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+# Only plain versions. One with a suffix, such as 0.2.0-rc.1, would still
+# become the "latest" release on GitHub, which install.sh installs.
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "usage: scripts/build-release.sh <version>, such as 0.1.0" >&2
   exit 1
 fi

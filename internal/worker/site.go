@@ -7,10 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/nginx"
 )
+
+// certbotMu lets one Certbot run at a time. Certbot locks its folder and a
+// second run fails at once, which would look like a failed request.
+var certbotMu sync.Mutex
 
 // setupSite makes nginx serve the deployment on its hostname. The first
 // time, it gets a certificate: nginx serves only the Let's Encrypt challenge
@@ -39,6 +44,8 @@ func (d *deployRun) setupSite(ctx context.Context) error {
 				"--webroot", "--webroot-path", nginx.AcmeDir,
 				"--cert-name", host.String(), "--domain", host.String(),
 			}, extra...)
+			certbotMu.Lock()
+			defer certbotMu.Unlock()
 			return run(rootCmd(ctx, "/", "certbot", args...), d.log)
 		}
 		// A dry run asks Let's Encrypt's staging server, which checks the

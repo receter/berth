@@ -268,7 +268,7 @@ sudo berth env shop.example.com --unset STRIPE_KEY
 
 - A change applies at the next deploy.
 - A value can never be shown again, only replaced.
-- A value given as `KEY=VALUE` stays in the shell's history, so use the asking form for secrets.
+- A value given as `KEY=VALUE` stays in the shell's history and in sudo's log, so use the asking form for secrets.
 - `berth logs` masks every value of 8 or more characters. Shorter ones are not masked.
 - A value cannot contain a single quote or a line break, or end with a backslash.
 
@@ -420,6 +420,14 @@ sudo berth env shop.example.com STRIPE_KEY
 ### "GitHub did not let this server read you/shop"
 
 The deploy key is missing on GitHub, was added to another repo, or the repo name is wrong. `sudo berth status shop.example.com` prints the key again. Add it under the repo's Settings, Deploy keys.
+
+### "This server could not reach you/shop on GitHub"
+
+The deploy key was not the problem: the server did not get as far as GitHub, or GitHub's host key is not the one Berth pinned. The message ends with what `ssh` said. Check the server's network and [githubstatus.com](https://www.githubstatus.com), then deploy again. If GitHub has changed its host keys, update Berth.
+
+### "This server already has a certificate for shop.example.com"
+
+Another site on the server used that URL before Berth. Remove its nginx config, reload nginx, then delete the certificate with `sudo certbot delete --cert-name shop.example.com` and deploy again.
 
 ### "The repo breaks these rules"
 

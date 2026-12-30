@@ -27,6 +27,9 @@ const (
 const (
 	header   = "# Managed by Berth. Change values with \"berth env\", not by hand.\n"
 	maxValue = 32 * 1024
+	// MaxFile is the largest .env that Berth writes, and so the largest it
+	// reads back.
+	MaxFile = 1 << 20
 	// MaskMinLength is the shortest value that is masked in logs.
 	MaskMinLength = 8
 	maskText      = "********"
@@ -79,6 +82,9 @@ func Format(vars map[string]string) ([]byte, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		fmt.Fprintf(&b, "%s='%s'\n", name, vars[name])
+	}
+	if b.Len() > MaxFile {
+		return nil, errors.New(".env would be larger than 1 MB; remove values that are no longer needed")
 	}
 	return b.Bytes(), nil
 }

@@ -212,7 +212,7 @@ Secrets come after the first `deploy` call. That deploy fetches the code and, if
 
 ### Add a deployment
 
-1. Validate the repo and URL, and check that the URL is free. For an agent, also check that the repo’s owner is in `allowed_owners`.
+1. Validate the repo and URL, and check that the URL is free: no deployed deployment uses it, and the server holds no certificate for it from an older setup. For an agent, also check that the repo’s owner is in `allowed_owners`.
 2. Create the folder, generate a deploy key for this deployment, and reserve a port between 20000 and 20999.
 3. Show the public key. In a terminal, a person adds it to GitHub. Over MCP, Claude Code adds it with `gh repo deploy-key add`, using the GitHub login on the dev machine. The server never holds a GitHub token.
 4. Before the first fetch, test that the key works and the branch exists.

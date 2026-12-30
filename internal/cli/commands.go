@@ -225,9 +225,6 @@ func cmdDeploy(args []string) error {
 			if repo != "" && !strings.EqualFold(d.Repo, repo) {
 				return fmt.Errorf("%s is a deployment of %s, not of %s", url, d.Repo, repo)
 			}
-			if branch != "" && branch != d.Branch && d.LiveCommit != "" {
-				return fmt.Errorf("%s is deployed from the branch %q, and a deployment keeps its branch", url, d.Branch)
-			}
 			return deployExisting(*d, branch, interactive)
 		}
 		// Only a person at a terminal can add a deployment here, so a typo
@@ -259,7 +256,7 @@ func cmdDeploy(args []string) error {
 	if n == len(mine) {
 		return deployNew(repo, "", branch, list)
 	}
-	return deployExisting(mine[n], "", interactive)
+	return deployExisting(mine[n], branch, interactive)
 }
 
 // deployNew asks for what a new deployment needs, adds it and deploys it.
@@ -322,7 +319,10 @@ func showKey(d api.Deployment) {
 // a person at a terminal gets the chance to add the key or correct the
 // branch instead of seeing the deploy fail.
 func deployExisting(d api.Deployment, branch string, interactive bool) error {
-	if d.LiveCommit == "" && branch != "" && branch != d.Branch {
+	if branch != "" && branch != d.Branch {
+		if d.LiveCommit != "" {
+			return fmt.Errorf("%s is deployed from the branch %q, and a deployment keeps its branch", d.Hostname, d.Branch)
+		}
 		updated, err := client.Call[api.Deployment](api.Create, api.CreateRequest{Repo: d.Repo, Hostname: d.Hostname, Branch: branch})
 		if err != nil {
 			return err
@@ -344,6 +344,10 @@ func ensureAccess(d api.Deployment) (api.Deployment, error) {
 		access, err := client.Call[api.AccessResponse](api.Access, api.Target{Hostname: d.Hostname})
 		if err != nil || access.OK {
 			return d, err
+		}
+		// Waiting for the key would not help here.
+		if access.Problem == api.ProblemUnreachable {
+			return d, errors.New(access.Message)
 		}
 		fmt.Printf("  %s.\n", capitalize(sanitize(access.Message)))
 		if access.Problem == api.ProblemBranch {

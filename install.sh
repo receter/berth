@@ -63,8 +63,9 @@ main() {
   if [ "${#packages[@]}" -gt 0 ]; then
     echo "Installing: ${packages[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update --quiet
-    apt-get install --yes --quiet "${packages[@]}"
+    # Another apt run may hold the lock, above all during a first boot.
+    apt-get -o DPkg::Lock::Timeout=600 update --quiet
+    apt-get -o DPkg::Lock::Timeout=600 install --yes --quiet "${packages[@]}"
   fi
   if [ -n "$certbot_is_new" ]; then
     echo "Installing: certbot (snap)"

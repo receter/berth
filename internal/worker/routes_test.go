@@ -306,3 +306,75 @@ func TestAgentsSetOnlyNamesFromTheExample(t *testing.T) {
 		t.Errorf("root setting an unlisted name: %v, %v", resp, err)
 	}
 }
+
+// The URL of a new deployment must be free. Sending create again continues
+// a deployment that was never deployed, but must not pass for one that is
+// live: the next step would redeploy it.
+func TestCreateRefusesAURLThatIsTaken(t *testing.T) {
+	srv, w := server(t)
+	host, _ := ids.ParseHostname("shop.example.com")
+	repo, _ := ids.ParseRepo("you/shop")
+	branch, _ := ids.ParseBranch("main")
+	if _, err := w.store.Create(host, repo, branch, project(t), "ssh-ed25519 AAAA"); err != nil {
+		t.Fatal(err)
+	}
+	if status, text := post(t, srv, api.Create, `{"repo": "other/shop", "hostname": "shop.example.com"}`); status != http.StatusBadRequest || !strings.Contains(text, "already the URL of a deployment of you/shop") {
+		t.Errorf("create for another repo: %d %q", status, text)
+	}
+	// Not deployed yet: the same deployment comes back, and its branch can
+	// still change.
+	if status, body := post(t, srv, api.Create, `{"repo": "you/shop", "hostname": "shop.example.com", "branch": "dev"}`); status != http.StatusOK || !strings.Contains(body, `"branch":"dev"`) {
+		t.Errorf("create again before the first deploy: %d %s", status, body)
+	}
+	if err := w.store.SetLiveCommit("shop.example.com", "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"repo": "you/shop", "hostname": "shop.example.com"}`,
+		`{"repo": "you/shop", "hostname": "shop.example.com", "branch": "dev"}`,
+		`{"repo": "you/shop", "hostname": "shop.example.com", "branch": "main"}`,
+	} {
+		if status, text := post(t, srv, api.Create, body); status != http.StatusBadRequest || !strings.Contains(text, "already deployed") {
+			t.Errorf("create %s for a live deployment: %d %q", body, status, text)
+		}
+	}
+}
+
+// A certificate that is already on the server belongs to a site that was
+// set up by hand. Berth would use it, and delete it on removal.
+func TestCreateRefusesAHostnameWithAForeignCertificate(t *testing.T) {
+	srv, _ := server(t)
+	old := hasCert
+	hasCert = func(h ids.Hostname) bool { return h.String() == "old.example.com" }
+	t.Cleanup(func() { hasCert = old })
+	if status, text := post(t, srv, api.Create, `{"repo": "you/shop", "hostname": "old.example.com"}`); status != http.StatusBadRequest || !strings.Contains(text, "certbot delete --cert-name old.example.com") {
+		t.Errorf("create at a hostname with a certificate: %d %q", status, text)
+	}
+	if _, text := post(t, srv, api.Create, `{"repo": "you/shop", "hostname": "new.example.com"}`); strings.Contains(text, "certificate") {
+		t.Errorf("create at a free hostname: %q", text)
+	}
+}
+
+func TestAccessProblem(t *testing.T) {
+	cases := []struct {
+		exit   int
+		output string
+		want   string
+	}{
+		{2, "", api.ProblemBranch},
+		{128, "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n", api.ProblemKey},
+		{128, "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n", api.ProblemKey},
+		{128, "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.\n", api.ProblemUnreachable},
+		{128, "ssh: Could not resolve hostname github.com: Temporary failure in name resolution\n", api.ProblemUnreachable},
+		{128, "Host key verification failed.\nfatal: Could not read from remote repository.\n", api.ProblemUnreachable},
+		{-1, "", api.ProblemUnreachable},
+	}
+	for _, c := range cases {
+		if got := accessProblem(c.exit, c.output); got != c.want {
+			t.Errorf("accessProblem(%d, %q) = %q, want %q", c.exit, c.output, got, c.want)
+		}
+	}
+	if got := lastLine("a\n\n  ssh: timed out  \n\n"); got != "ssh: timed out" {
+		t.Errorf("lastLine = %q", got)
+	}
+}

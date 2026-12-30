@@ -77,7 +77,7 @@ volumes:
 
 - Run as a non-root user. Create the data folder in the image and give it to that user, so that a new volume starts out writable.
 - `/` must answer with a status below 500 within 60 seconds of the start. Run database migrations at start, before listening.
-- Visitors arrive through nginx over HTTPS. The app sees plain HTTP from `127.0.0.1`, with the `X-Forwarded-For` and `X-Forwarded-Proto` headers set. WebSockets work. Uploads are limited to 50 MB.
+- Visitors arrive through nginx over HTTPS. The app sees plain HTTP from `127.0.0.1`, with the `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto` headers set. For the visitor's address, use `X-Real-IP` or the last entry of `X-Forwarded-For`; earlier entries are whatever the visitor sent. WebSockets work. Uploads are limited to 50 MB.
 - Write logs to standard output, and don't log secrets. Berth returns the last 200 lines and masks the values of `.env` that have 8 or more characters, but only as a safety net.
 - Stop promptly on `SIGTERM`. With `init: true` in `compose.yml`, that needs no code.
 

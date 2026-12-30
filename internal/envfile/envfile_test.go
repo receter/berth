@@ -2,6 +2,7 @@ package envfile
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,5 +202,21 @@ func TestComposeReadsValuesVerbatim(t *testing.T) {
 		if got := strings.ReplaceAll(app.Environment[k], "$$", "$"); got != want {
 			t.Errorf("%s: Compose read %q, want %q", k, got, want)
 		}
+	}
+}
+
+// The whole file has a limit too, so that what is written can be read back.
+func TestFormatRefusesAFileThatIsTooLarge(t *testing.T) {
+	vars := map[string]string{}
+	value := strings.Repeat("v", 32*1024)
+	for i := 0; i < 31; i++ {
+		vars[fmt.Sprintf("NAME_%d", i)] = value
+	}
+	if data, err := Format(vars); err != nil || len(data) > MaxFile {
+		t.Fatalf("Format of 31 long values: %d bytes, %v", len(data), err)
+	}
+	vars["ONE_MORE"] = value
+	if _, err := Format(vars); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("Format of 32 long values: %v", err)
 	}
 }

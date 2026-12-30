@@ -41,7 +41,7 @@ Options for deploy:
 Setting .env values:
   berth env <target>                  List the names that are set and missing
   berth env <target> KEY              Ask for the value without showing it
-  berth env <target> KEY=VALUE        Set it directly (stays in shell history)
+  berth env <target> KEY=VALUE        Set it directly (stays in shell history and sudo's log)
   berth env <target> --generate KEY   Store a new random secret
   berth env <target> --unset KEY      Remove a value
 Changes apply at the next deploy. Values are never shown again.
