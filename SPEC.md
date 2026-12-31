@@ -334,7 +334,7 @@ Version 1 is done when all of these pass:
 - [x] A Compose file with a public port is refused
 - [x] A broken nginx config doesn’t affect other sites
 - [x] All sites come back after a reboot, including with the tool disabled
-- [ ] From outside, only ports 22, 80 and 443 respond
+- [x] From outside, only ports 22, 80 and 443 respond
 - [x] The MCP key cannot open a shell on the server
 - [x] A secret printed by an app appears masked in `logs`
 - [ ] A SQLite project starts correctly from a restored daily backup
