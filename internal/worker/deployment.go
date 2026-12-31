@@ -107,6 +107,9 @@ func (w *Worker) create(ctx context.Context, req api.CreateRequest) (api.Deploym
 		return none, err
 	}
 
+	if err := freeHostname(w.store.Deployments(), host); err != nil {
+		return none, err
+	}
 	dir := filepath.Join(w.projectsDir, host.String())
 	if exists(dir) {
 		return none, userErr("%s already exists, but Berth has no deployment for it; move it away first", dir)
@@ -194,6 +197,7 @@ func (w *Worker) info(ctx context.Context, d deployment, withLog bool) api.Deplo
 		PublicKey: d.PublicKey, KeysURL: d.repo.KeysURL(), LiveCommit: d.LiveCommit,
 		SiteLive:     exists(nginx.SitePath(d.host)) && exists(nginx.CertPath(d.host)),
 		RemoteDeploy: hasDeployKey(w.deployKeysPath, d.host.String()),
+		Redirects:    d.Redirects,
 	}
 	if dp := d.Deploy; dp != nil {
 		out.Deploy = &api.DeployInfo{

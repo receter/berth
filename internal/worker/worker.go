@@ -224,6 +224,7 @@ func (w *Worker) routes() http.Handler {
 	route(mux, w, api.Config, forRoot, true, w.config)
 	route(mux, w, api.McpKey, forRoot, true, w.mcpKey)
 	route(mux, w, api.RemoteDeploy, forRoot, true, w.remoteDeploy)
+	route(mux, w, api.Redirect, forRoot, true, w.redirect)
 	return mux
 }
 
@@ -320,6 +321,13 @@ func describe(req any) (target, detail string) {
 		default:
 			return "-", "list keys"
 		}
+	case api.RedirectRequest:
+		hostname = r.Hostname
+		if h, err := ids.ParseHostname(r.Add); err == nil {
+			detail = "add " + h.String()
+		} else if h, err := ids.ParseHostname(r.Remove); err == nil {
+			detail = "remove " + h.String()
+		}
 	case api.ConfigRequest:
 		if r.Key == "default_domain" || r.Key == "allowed_owners" {
 			return "-", "set " + r.Key
@@ -353,6 +361,8 @@ type deployment struct {
 	repo    ids.Repo
 	branch  ids.Branch
 	project ids.Project
+	// The hostnames that redirect to this one.
+	redirects []ids.Hostname
 }
 
 // deployment validates a hostname and loads its deployment.
@@ -379,6 +389,13 @@ func (w *Worker) load(host ids.Hostname) (deployment, error) {
 	d.repo, err1 = ids.ParseRepo(saved.Repo)
 	d.branch, err2 = ids.ParseBranch(saved.Branch)
 	d.project, err3 = ids.ParseProject(saved.Project)
+	for _, r := range saved.Redirects {
+		h, err := ids.ParseHostname(r)
+		if err != nil {
+			err3 = errors.Join(err3, err)
+		}
+		d.redirects = append(d.redirects, h)
+	}
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return deployment{}, fmt.Errorf("the state file holds an invalid entry for %s: %w", host, err)
 	}

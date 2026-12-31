@@ -594,6 +594,9 @@ func cmdStatus(args []string) error {
 	fmt.Fprintf(w, ".env set\t%s\n", orNone(st.EnvSet))
 	fmt.Fprintf(w, ".env missing\t%s\n", orNone(st.EnvMissing))
 	fmt.Fprintf(w, "Deploy key\t%s\n", st.PublicKey)
+	if len(st.Redirects) > 0 {
+		fmt.Fprintf(w, "Redirects here\t%s\n", strings.Join(st.Redirects, ", "))
+	}
 	if st.RemoteDeploy {
 		fmt.Fprintf(w, "Remote deploy\ta key may deploy it from outside; see \"berth remote-deploy\"\n")
 	}
@@ -666,8 +669,8 @@ func cmdRemove(args []string) error {
   - its .env with all secrets
   - its site config, certificate, checkout and deploy key
   - the remote-deploy keys that may deploy it from outside
-
-None of this can be brought back. Type the URL to confirm: `, d.Hostname)
+%s
+None of this can be brought back. Type the URL to confirm: `, d.Hostname, redirectsLost(d.Redirects))
 	line, _ := stdin.ReadString('\n')
 	if ids.URLHost(line) != d.Hostname {
 		return errors.New("not confirmed; nothing was removed")
@@ -676,6 +679,74 @@ None of this can be brought back. Type the URL to confirm: `, d.Hostname)
 		return err
 	}
 	fmt.Printf("Removed %s and its data.\nIts deploy key is still listed at %s and can be deleted there.\n", d.Hostname, d.KeysURL)
+	return nil
+}
+
+// redirectsLost is the line of the remove warning about redirects.
+func redirectsLost(redirects []string) string {
+	if len(redirects) == 0 {
+		return ""
+	}
+	return "  - the redirects from " + strings.Join(redirects, ", ") + "\n"
+}
+
+func cmdRedirect(args []string) error {
+	const use = "berth redirect\n       berth redirect add <url> <hostname that will redirect to it>\n       berth redirect remove <url> <hostname>"
+	list, err := listDeployments()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		n := 0
+		for _, d := range list.Deployments {
+			for _, r := range d.Redirects {
+				fmt.Fprintf(w, "%s\tredirects to\thttps://%s\n", r, d.Hostname)
+				n++
+			}
+		}
+		if n == 0 {
+			fmt.Println("No hostname redirects to a deployment yet. Add one with: sudo berth redirect add <url> <hostname>")
+			return nil
+		}
+		return w.Flush()
+	}
+	if len(args) != 3 || (args[0] != "add" && args[0] != "remove") {
+		return usageError(use)
+	}
+	url, name := ids.URLHost(args[1]), ids.URLHost(args[2])
+	d := find(list.Deployments, url)
+	if d == nil {
+		// The likely mistake: "redirect add A B" read as "from A to B".
+		if find(list.Deployments, name) != nil {
+			return fmt.Errorf("the deployment comes first, then the hostname that redirects to it: sudo berth redirect %s %s %s", args[0], name, url)
+		}
+		return fmt.Errorf("there is no deployment at %s; see \"berth list\"", url)
+	}
+	req := api.RedirectRequest{Hostname: url}
+	if args[0] == "add" {
+		req.Add = name
+		if d.SiteLive {
+			fmt.Printf("Asking Let's Encrypt for a certificate that also names %s. This can take a minute.\n", name)
+		}
+	} else {
+		req.Remove = name
+		if d.SiteLive {
+			fmt.Printf("Asking Let's Encrypt for a certificate without %s. This can take a minute.\n", name)
+		}
+	}
+	r, err := client.Call[api.RedirectResponse](api.Redirect, req)
+	if err != nil {
+		return err
+	}
+	switch {
+	case args[0] == "remove":
+		fmt.Printf("%s no longer redirects to https://%s.\n", name, url)
+	case r.Live:
+		fmt.Printf("https://%s now redirects to https://%s.\n", name, url)
+	default:
+		fmt.Printf("Saved. %s will redirect to https://%s once that is deployed and has its certificate.\nMake sure the DNS record of %s points to this server before you deploy.\n", name, url, name)
+	}
 	return nil
 }
 

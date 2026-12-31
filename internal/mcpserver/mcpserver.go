@@ -109,6 +109,7 @@ type deploymentInfo struct {
 	AppHealth     string      `json:"app_health" jsonschema:"up, down, deploying or not deployed yet"`
 	SiteLive      bool        `json:"site_live" jsonschema:"whether the URL is served over HTTPS"`
 	ByWorkflow    bool        `json:"deployed_by_workflow" jsonschema:"true if a workflow deploys it whenever its branch is pushed; leave its deploys to the workflow"`
+	Redirects     []string    `json:"redirects,omitempty" jsonschema:"other hostnames that redirect to the URL; only someone on the server can change them, with: sudo berth redirect"`
 	LastDeploy    *deployInfo `json:"last_deploy,omitempty"`
 }
 
@@ -116,6 +117,7 @@ func describe(d api.Deployment) deploymentInfo {
 	out := deploymentInfo{
 		URL: d.Hostname, Repo: d.Repo, Branch: d.Branch, RunningCommit: d.LiveCommit,
 		AppHealth: d.Health, SiteLive: d.SiteLive, ByWorkflow: d.RemoteDeploy,
+		Redirects: d.Redirects,
 	}
 	if dp := d.Deploy; dp != nil {
 		out.LastDeploy = &deployInfo{

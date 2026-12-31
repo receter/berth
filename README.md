@@ -17,6 +17,8 @@ Berth is made for a handful of your own projects on one server. It is not a plat
 - [Secrets](#secrets)
 - [Deploy with Claude Code](#deploy-with-claude-code)
 - [Deploy from a GitHub workflow](#deploy-from-a-github-workflow)
+- [Redirect another hostname](#redirect-another-hostname)
+- [Bring existing data](#bring-existing-data)
 - [Commands](#commands)
 - [Update Berth](#update-berth)
 - [Where things are](#where-things-are)
@@ -116,6 +118,8 @@ Every URL needs a DNS record that points to the server. Either works:
 
 - An `A` record for each URL, such as `shop.example.com`.
 - One wildcard record, such as `*.example.com`. Then a new deployment needs no DNS change. Requests for names without a deployment are dropped.
+
+A hostname that [redirects to a deployment](#redirect-another-hostname) needs a record too. A wildcard record does not cover the domain itself, `example.com`.
 
 Add an `AAAA` record only if the server has that IPv6 address. A wrong one stops Let's Encrypt from issuing the certificate.
 
@@ -395,6 +399,42 @@ From then on every push to `main` is deployed. The workflow run shows the steps 
 - `sudo berth remote-deploy` lists the keys, and `sudo berth remote-deploy remove 1` removes the first. Removing a deployment removes its keys.
 - If the server is rebuilt, the runs fail with "Host key verification failed", because the new server has another host key and has lost the key list. Repeat the steps.
 
+## Redirect another hostname
+
+A deployment has one URL. Other hostnames can redirect to it, so that `example.com` leads to `www.example.com`, or an old domain to a new one:
+
+```
+sudo berth redirect add www.example.com example.com
+```
+
+The deployment's URL comes first, then the hostname that will redirect to it. Point the DNS record of that hostname to the server before you run the command.
+
+- Every request to the hostname is answered with a redirect to the same path at the URL, over HTTPS.
+- Berth asks Let's Encrypt for a new certificate that names both, which can take a minute. If Let's Encrypt cannot reach the hostname, nothing changes and the message says why.
+- For a deployment that is not deployed yet, the redirect is only saved. The first deploy sets it up with the site.
+- `sudo berth redirect` lists the redirects, and `sudo berth redirect remove www.example.com example.com` takes one away.
+- `www` is a hostname like any other. To serve the site at `example.com` instead, create the deployment with that URL and add `www.example.com` as the redirect.
+- The app is always served at one URL. To change it, create a new deployment and move the data.
+- An agent sees the redirects but cannot change them.
+
+## Bring existing data
+
+To move a file from an older setup, such as an SQLite database, into the volume of a deployment, deploy once first, so that the volume exists. Copy the file to the server, then run this in the checkout:
+
+```
+cd /srv/berth/shop.example.com/repo
+sudo docker compose stop
+sudo docker compose cp ~/app.db app:/app/data/app.db
+sudo docker compose run --rm --no-deps --user root --entrypoint chown app --reference=/app/data /app/data/app.db
+sudo docker compose start
+```
+
+- `app` is the name of the service in `compose.yml`, and `/app/data` is where it mounts the volume.
+- The app is stopped first, so that it does not write to the file while it is replaced. Expect downtime.
+- The copy overwrites a file of the same name. An SQLite database can have files ending in `-wal` and `-shm` beside it. Copy them as well if the old setup has them. Otherwise delete the ones that the new app has created, while the app is stopped: `sudo docker compose run --rm --no-deps --user root --entrypoint rm app -f /app/data/app.db-wal /app/data/app.db-shm`
+- The fourth line gives the file to the user that owns the data folder, which is the user the app runs as. Without it, the app often cannot write, and SQLite reports a "readonly database".
+- A folder is copied the same way, with `chown -R` in place of `chown`.
+
 ## Commands
 
 On the server, with `sudo`:
@@ -413,6 +453,7 @@ On the server, with `sudo`:
 | `berth config set allowed_owners <owner,owner>` | Changes whose repos an agent may add deployments for |
 | `berth mcp-key [add <key> \| remove <number>]` | Shows or changes which SSH keys an agent may use |
 | `berth remote-deploy [add <url> <key> \| remove <number>]` | Shows or changes which SSH keys may [deploy from a workflow](#deploy-from-a-github-workflow) |
+| `berth redirect [add <url> <hostname> \| remove <url> <hostname>]` | Shows or changes which other hostnames [redirect to a deployment](#redirect-another-hostname) |
 | `berth setup` | Repairs Berth's own files and restarts its service |
 
 A `<target>` is a URL such as `shop.example.com`, or a repo such as `you/shop` if it has only one deployment.
@@ -433,7 +474,7 @@ Anywhere, including the dev machine through `npx @receter/berth`:
 sudo berth remove shop-dev.example.com
 ```
 
-This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site, the certificate and its remote-deploy keys. Berth lists that and asks you to type the URL before it does anything. The deploy key stays listed on GitHub and can be deleted there.
+This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site, the certificate, its redirects and its remote-deploy keys. Berth lists that and asks you to type the URL before it does anything. The deploy key stays listed on GitHub and can be deleted there.
 
 ## Update Berth
 
@@ -479,13 +520,13 @@ Start with `sudo berth status <url>`. For a failed deploy it shows the step that
 
 ### "Let's Encrypt cannot reach http://…/ from the internet yet"
 
-The app runs, but the URL does not lead to this server from outside. Berth tests this before it asks for a certificate, so a failure here costs nothing.
+The URL, or a hostname that should redirect to it, does not lead to this server from outside. The app itself runs. Berth tests this before it asks for a certificate, so a failure here costs nothing.
 
 - Check the DNS record: `dig +short shop.example.com` should print the server's address. A new record can take a while to spread.
 - Check that the provider's firewall allows TCP 80.
 - Check for an `AAAA` record that points somewhere else: `dig +short AAAA shop.example.com`.
 
-Then run `sudo berth deploy shop.example.com` again.
+Then run the command that the message ends with.
 
 ### "Let's Encrypt did not issue a certificate"
 
@@ -559,6 +600,7 @@ sudo rm /etc/nginx/sites-enabled/default && sudo berth setup
 
 - **No rollback.** Revert in git and deploy again.
 - **No backups.** Berth relies on the server's own backups.
+- **One URL per app.** Other hostnames can redirect to it, but an app is not served at two.
 - **One server.** There is no clustering and no zero-downtime deploy.
 - **GitHub only**, and Ubuntu only.
 - **Trusted code only.** Berth does not isolate projects from the server or from each other.

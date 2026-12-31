@@ -38,6 +38,8 @@ type Deployment struct {
 	PublicKey  string  `json:"public_key"`
 	LiveCommit string  `json:"live_commit"`      // the commit of the containers that were last started
 	Deploy     *Deploy `json:"deploy,omitempty"` // the most recent deploy
+	// Redirects are the other hostnames that send visitors to this one.
+	Redirects []string `json:"redirects,omitempty"`
 }
 
 type Deploy struct {
@@ -122,6 +124,7 @@ func (s *Store) save() error {
 
 func clone(d *Deployment) Deployment {
 	c := *d
+	c.Redirects = append([]string(nil), d.Redirects...)
 	if d.Deploy != nil {
 		dp := *d.Deploy
 		dp.Missing = append([]string{}, d.Deploy.Missing...)
@@ -232,6 +235,12 @@ func (s *Store) update(hostname string, change func(*Deployment)) error {
 
 func (s *Store) SetBranch(hostname string, branch ids.Branch) error {
 	return s.update(hostname, func(d *Deployment) { d.Branch = branch.String() })
+}
+
+// SetRedirects saves the hostnames that redirect to a deployment. The caller
+// has validated them and checked that no other deployment uses them.
+func (s *Store) SetRedirects(hostname string, redirects []string) error {
+	return s.update(hostname, func(d *Deployment) { d.Redirects = append([]string(nil), redirects...) })
 }
 
 func (s *Store) SetLiveCommit(hostname, commit string) error {

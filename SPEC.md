@@ -13,9 +13,9 @@ A repo can have several deployments, such as production and dev. Each one is ide
 | Projects | Trusted Node and SQLite projects with a Compose file | Other people’s code, MariaDB projects |
 | Interface | Command line and MCP | Admin web UI |
 | Access | SSH, with a key that can only start the MCP server, or a key that can only deploy one deployment | A VPN such as WireGuard, webhooks |
-| URLs | One hostname per deployment, on any domain | Several hostnames per deployment, such as `www` |
+| URLs | One hostname per deployment, on any domain; further hostnames can redirect to it, such as the domain without `www` | An app served at several hostnames |
 | DNS | Records created by hand; one wildcard record can cover all subdomains | DNS API calls |
-| Certificates | One Let’s Encrypt certificate per deployment | Wildcard certificates |
+| Certificates | One Let’s Encrypt certificate per deployment, which also names its redirects | Wildcard certificates |
 | Deploys | A few seconds of downtime | Zero downtime, rollback |
 | Servers | One | Several servers managed together |
 | Backups | Handled by the existing daily server backup | Backups before each deploy |
@@ -156,6 +156,7 @@ An agent is held to two limits that the command line does not have, because root
 | Set the default domain | `berth config set default_domain <domain>` | None | The settings |
 | Say whose repos an agent may add | `berth config set allowed_owners <owner,owner>` | None | The settings |
 | Allow an agent’s SSH key | `berth mcp-key add <public key>` | None | The keys that may start the MCP server |
+| Redirect another hostname to a deployment | `berth redirect add <url> <hostname>` | None | The hostname answers with a redirect to the deployment’s URL |
 | Let a workflow deploy one deployment | `berth remote-deploy add <url> <public key>` | None | The keys that may deploy from outside, and the step to add to a workflow |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
@@ -206,6 +207,18 @@ A workflow deploys a deployment by logging in over SSH as `berth-deploy`, with a
 - The workflow checks the server’s host key, which is written in the workflow file: it is public. `berth remote-deploy add` prints the whole file, with the host key and the deployment’s branch filled in.
 - The guide, the README and that command show the same workflow file, so that every project gets the same one. A test keeps them identical.
 
+### Redirects
+
+A deployment has one URL. Other hostnames can redirect to it, so that `example.com` leads to `www.example.com`, or an old domain to a new one. The app is never served at a second hostname.
+
+`berth redirect add <url> <hostname>` adds one, `berth redirect remove <url> <hostname>` takes one away, and `berth redirect` lists them. The deployment’s URL comes first, then the hostname that redirects to it. A `www` hostname is treated like any other.
+
+- A redirect answers every request with a 301 to the same path at the deployment’s URL, over HTTPS.
+- A hostname can be the URL of one deployment or a redirect of one deployment, never both and never twice.
+- The redirects are named in the deployment’s certificate, so adding or removing one requests the certificate again. A hostname that Let’s Encrypt cannot reach is not added, and the site stays as it was.
+- For a deployment without a certificate yet, a redirect is only saved. The next deploy sets it up with the site.
+- Only the command line changes redirects. An agent sees them in `status` and `list_deployments`.
+
 ### Over MCP
 
 Every tool that acts on a deployment requires its URL, so the agent never guesses between dev and production. Adding a deployment is a separate tool because Claude Code has to add the key to GitHub before the first deploy.
@@ -219,14 +232,14 @@ A deployment with a remote-deploy key is shown to the agent as deployed by a wor
 ### Input rules
 
 - **Repo:** `owner/name` on GitHub.
-- **URL:** a full hostname of lowercase letters, digits, hyphens and dots, not used by another deployment. Underscores are refused because Let’s Encrypt does not issue certificates for them; Berth suggests a hyphen instead.
+- **URL:** a full hostname of lowercase letters, digits, hyphens and dots, not used by another deployment, as its URL or as a redirect. A redirect follows the same rules. Underscores are refused because Let’s Encrypt does not issue certificates for them; Berth suggests a hyphen instead.
 - **Branch:** must exist in the repo. It is saved with the deployment and not asked again.
 
 ## How it works
 
 ### Add a deployment
 
-1. Validate the repo and URL, and check that the URL is free: no deployed deployment uses it, and the server holds no certificate for it from an older setup. For an agent, also check that the repo’s owner is in `allowed_owners`.
+1. Validate the repo and URL, and check that the URL is free: no deployed deployment uses it, no deployment redirects it, and the server holds no certificate for it from an older setup. For an agent, also check that the repo’s owner is in `allowed_owners`.
 2. Create the folder, generate a deploy key for this deployment, and reserve a port between 20000 and 20999.
 3. Show the public key. In a terminal, a person adds it to GitHub. Over MCP, Claude Code adds it with `gh repo deploy-key add`, using the GitHub login on the dev machine. The server never holds a GitHub token.
 4. Before the first fetch, test that the key works and the branch exists.
@@ -249,11 +262,13 @@ If step 5 fails, the new version stays in place, because version 1 has no rollba
 
 ### Set up the site
 
-1. Write an HTTP-only nginx config that serves just the Let’s Encrypt challenge folder.
-2. Ask Let’s Encrypt’s staging server for a test certificate, with Certbot’s dry run. It checks the URL from the internet exactly as the real request will, but a failure there does not count against the limits.
+The certificate names the URL and the deployment’s redirects. These steps run when no certificate exists, and again when the certificate does not name exactly those hostnames.
+
+1. Write an HTTP-only nginx config that serves just the Let’s Encrypt challenge folder. If the site is already live, it stays live, and only the new hostnames get this config.
+2. Ask Let’s Encrypt’s staging server for a test certificate, with Certbot’s dry run. It checks the hostnames from the internet exactly as the real request will, but a failure there does not count against the limits.
 3. If that fails, stop without requesting a certificate. The app keeps running, and the deploy fails with the server’s IP address and the command to run again.
 4. If it works, request the real certificate with Certbot.
-5. Write the HTTPS config, which forwards traffic to `127.0.0.1:<APP_PORT>` and redirects HTTP to HTTPS. It supports WebSockets and uploads up to 50 MB.
+5. Write the HTTPS config, which forwards traffic to `127.0.0.1:<APP_PORT>` and redirects HTTP to HTTPS. It supports WebSockets and uploads up to 50 MB. Each redirect answers on both ports with a 301 to the URL.
 
 The dry run catches wrong DNS, a closed port 80 in the firewall and a stray IPv6 record, and it also works behind a proxy such as Cloudflare. Any domain works without registering it in Berth, as long as its DNS points to the server.
 
@@ -263,7 +278,7 @@ Certbot’s timer renews certificates and reloads nginx afterwards. Berth keeps 
 
 ### Remove a deployment
 
-`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, its remote-deploy keys, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
+`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, its remote-deploy keys, its redirects, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
 
 ### Server restart
 
@@ -360,5 +375,6 @@ Version 1 is done when all of these pass:
 - [x] Without working DNS or with port 80 closed, the app runs, no certificate is requested, and deploying again after the fix makes the site live
 - [x] Removing a deployment warns first, then deletes its containers, data and certificate
 - [x] Without a terminal, a missing or unknown URL is refused
+- [ ] A second hostname redirects to a deployment over HTTP and HTTPS, and a hostname without DNS is refused with the site unchanged
 - [ ] The npm package runs `berth check .` on macOS and Linux
 - [x] Following only the README takes a clean server to a first live project

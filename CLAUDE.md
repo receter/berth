@@ -43,12 +43,14 @@ The worker runs as root, so these are not optional:
 | An agent may set only `.env` names from `.env.example` | Names such as `NODE_OPTIONS` or `COMPOSE_PROFILES` are instructions, and let a key holder run code in an app and read its secrets. Accepted: the agent deploys once before it can set values, because the names come from the checkout. Decided 2026-12-30. |
 | No Docker access for `berth-git` or `berth-mcp` | Membership of the `docker` group is effectively root. |
 | Deployments identified by their URL | A repo can have several, such as production and dev, and the URL is the name people already use. |
+| A second hostname only redirects, and only the command line adds one | Serving an app at two hostnames makes the app deal with both, in cookies and links, and a deployment would no longer be named by one URL. A redirect is one more nginx block and one more name in the certificate. `www` gets no special case: the direction is chosen by which hostname the deployment is created with. Agents cannot add one, so an agent key cannot request certificates for more hostnames. Decided 2026-12-31. |
+| `berth redirect add <url> <hostname>`: the deployment first | Every other command names the deployment first, and it is the order of `ln`: the existing thing, then the new name. The wrong order always fails, because the first must be a deployment and the second must not be. Decided 2026-12-31. |
 | One shared `berth-git` user, not one per deployment | Fewer moving parts, and no 32-character limit on names. Accepted: `berth-git` owns every checkout, and root's Docker builds from them. A flaw in git or ssh that runs code as `berth-git` could therefore reach the read-only keys of all deployments, and root at the next deploy. Decided 2026-12-28, "for now". |
 | Checkout in `<hostname>/repo`, with the deploy key beside it | Mixing them could copy the key into an image or let `git clean` delete it. |
 | nginx configs in `/etc/nginx/conf.d` | nginx loads them as root, so they must not sit in a folder a less privileged user owns. A dangling symlink would also block reloads for every site. |
 | `/srv/berth`, not `/var/www` | Web servers traditionally serve files from `/var/www`. A wrong root there could expose `.env` files and keys. |
 | `COMPOSE_PROJECT_NAME` in every `.env` | Compose names things after the folder, and every checkout folder is called `repo`. Without it, projects would share containers and volumes. |
-| One certificate per deployment, no wildcard certificate | No DNS token is needed on the server, and a leaked key affects only one site. A wildcard DNS record is still fine. |
+| One certificate per deployment, no wildcard certificate | No DNS token is needed on the server, and a leaked key affects only one site. A wildcard DNS record is still fine. The certificate also names the deployment's redirects, and Berth reads the names from the certificate itself to tell whether it must be requested again. |
 | No domain registration; a Certbot dry run before the real request | Any domain works once its DNS points here. The dry run tests from the internet, as Let's Encrypt will, and catches wrong DNS and a closed port 80 without counting against the limits. |
 | Certbot from its snap, not Ubuntu's package | Certbot's makers recommend it. Ubuntu 24.04 stays at Certbot 2.9, while Let's Encrypt shortens certificates to 64 days in February 2027 and 45 days in February 2028 and changes how renewal is timed. Accepted: snapd is needed, and a tool that runs as root updates itself. A Certbot that is already installed is left alone. Decided 2026-12-29. |
 | The DigitalOcean script ends by running `install.sh` | One script takes a new droplet to a server that is ready to deploy, and nginx, Certbot and the welcome site are still handled in one place. Decided 2026-12-29. |
@@ -89,6 +91,7 @@ The template is in `internal/nginx/nginx.go`, and its test pins the output. It i
 
 - Before the certificate exists, write only the port 80 block, without the redirect.
 - Use `certbot certonly --webroot`, not `--nginx`, so Certbot never edits our files.
+- When the hostnames of a certificate change, pass `--renew-with-new-domains`, so Certbot replaces the certificate without asking.
 - Ubuntu 24.04 ships nginx 1.24, which needs `listen 443 ssl http2`. The separate `http2 on` directive arrived in 1.25.1.
 - nginx must be able to read `/var/lib/berth/acme`, while `state.json` and `audit.log` in the same folder stay root only.
 
@@ -111,7 +114,7 @@ Done by hand over SSH; there is no `adopt` command. Expect downtime.
 2. Remove the old nginx config, reload nginx, then remove the old certificate with `certbot delete --cert-name <hostname>`. Its renewal settings belong to the old setup.
 3. Create and deploy the project with Berth.
 4. In `/srv/berth/<hostname>/repo`, run `sudo docker compose stop`.
-5. Delete the new, empty database files, including `-wal` and `-shm`, then copy the old ones into the `data` volume.
+5. Delete the new, empty database files, including `-wal` and `-shm`, then copy the old ones into the `data` volume. The README has the commands, under "Bring existing data".
 6. Set the owner to the user the container runs as. Otherwise SQLite often fails with a "readonly database" error.
 7. Run `sudo docker compose start` and check the site.
 8. Delete the old folder and volumes only once everything works. `docker compose down -v` deletes data, so don't use it before then.

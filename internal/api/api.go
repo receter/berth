@@ -18,6 +18,7 @@ const (
 	McpKey = "mcpkey" // server command line only; never offered over MCP
 	// Server command line only; never offered over MCP.
 	RemoteDeploy = "remotedeploy"
+	Redirect     = "redirect" // server command line only; never offered over MCP
 )
 
 // Deploy steps, in order.
@@ -85,6 +86,8 @@ type Deployment struct {
 	// A remote-deploy key exists, so something outside, usually a GitHub
 	// workflow, deploys this deployment when its branch is pushed.
 	RemoteDeploy bool `json:"remote_deploy,omitempty"`
+	// The other hostnames that redirect to this one.
+	Redirects []string `json:"redirects,omitempty"`
 }
 
 type DeployInfo struct {
@@ -181,6 +184,21 @@ type RemoteDeployKey struct {
 	Type        string `json:"type"`
 	Fingerprint string `json:"fingerprint"`
 	Comment     string `json:"comment"`
+}
+
+// RedirectRequest makes another hostname redirect to a deployment, or stops
+// one. Exactly one of Add and Remove is set.
+type RedirectRequest struct {
+	Hostname string `json:"hostname"` // the deployment
+	Add      string `json:"add,omitempty"`
+	Remove   string `json:"remove,omitempty"`
+}
+
+type RedirectResponse struct {
+	Redirects []string `json:"redirects"`
+	// Live is false while the deployment has no certificate: the redirects
+	// are saved, and the next deploy sets them up with the site.
+	Live bool `json:"live"`
 }
 
 type ConfigResponse struct {

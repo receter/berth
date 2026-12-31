@@ -29,6 +29,9 @@ On the server (run with sudo):
   berth remote-deploy [add <url> <key> | remove <n>]
                                       Show or change which SSH keys may deploy from outside,
                                       such as from a GitHub workflow; each key deploys one URL
+  berth redirect [add <url> <hostname> | remove <url> <hostname>]
+                                      Show or change which other hostnames redirect to a
+                                      deployment, such as example.com to www.example.com
   berth setup                         Set up or repair Berth itself
 
 A <target> is a URL such as shop.example.com, or a repo such as you/shop.
@@ -77,6 +80,8 @@ func Main(args []string, version string) int {
 		err = cmdMcpKey(args)
 	case "remote-deploy":
 		err = cmdRemoteDeploy(args)
+	case "redirect":
+		err = cmdRedirect(args)
 	case "mcp":
 		// Started by SSH for an agent, not typed by a person.
 		err = runMcp(version)

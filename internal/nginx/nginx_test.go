@@ -37,7 +37,7 @@ func wellFormed(t *testing.T, conf string) {
 }
 
 func TestSite(t *testing.T) {
-	conf := Site(host(t, "troopers.spacequests.io"), 20007)
+	conf := Site(host(t, "troopers.spacequests.io"), 20007, nil, nil)
 	wellFormed(t, conf)
 	for _, want := range []string{
 		"server_name troopers.spacequests.io;",
@@ -67,6 +67,65 @@ func TestSite(t *testing.T) {
 	}
 }
 
+func TestSiteWithRedirects(t *testing.T) {
+	main := host(t, "www.example.com")
+	plain := Site(main, 20007, nil, nil)
+	conf := Site(main, 20007, []ids.Hostname{host(t, "example.com"), host(t, "old.example.org")}, nil)
+	wellFormed(t, conf)
+	// The deployment's own servers are the same with and without redirects.
+	if !strings.HasPrefix(conf, plain) {
+		t.Fatalf("redirects changed the deployment's own servers:\n%s", conf)
+	}
+	extra := strings.TrimPrefix(conf, plain)
+	for _, want := range []string{
+		"listen 80;", "listen [::]:80;",
+		"listen 443 ssl http2;", "listen [::]:443 ssl http2;",
+		"root /var/lib/berth/acme;",
+		// The redirects use the deployment's certificate, which names them.
+		"ssl_certificate     /etc/letsencrypt/live/www.example.com/fullchain.pem;",
+		"ssl_certificate_key /etc/letsencrypt/live/www.example.com/privkey.pem;",
+	} {
+		if !strings.Contains(extra, want) {
+			t.Errorf("missing %q in:\n%s", want, extra)
+		}
+	}
+	if got := strings.Count(extra, "server_name example.com old.example.org;"); got != 2 {
+		t.Errorf("the redirect servers are named %d times, want 2:\n%s", got, extra)
+	}
+	// Always to the deployment's URL, never to $host, which would loop.
+	if got := strings.Count(extra, "return 301 https://www.example.com$request_uri;"); got != 2 {
+		t.Errorf("%d redirects to the URL, want 2:\n%s", got, extra)
+	}
+	for _, bad := range []string{"proxy_pass", "$host", "default_server"} {
+		if strings.Contains(extra, bad) {
+			t.Errorf("the redirect servers contain %q:\n%s", bad, extra)
+		}
+	}
+}
+
+// A hostname that the certificate does not name yet only answers the
+// challenge. Port 443 would show a certificate for another name.
+func TestSiteWithPendingRedirect(t *testing.T) {
+	main := host(t, "www.example.com")
+	live := Site(main, 20007, []ids.Hostname{host(t, "old.example.org")}, nil)
+	conf := Site(main, 20007, []ids.Hostname{host(t, "old.example.org")}, []ids.Hostname{host(t, "example.com")})
+	wellFormed(t, conf)
+	if !strings.HasPrefix(conf, live) {
+		t.Fatalf("a pending redirect changed the live servers:\n%s", conf)
+	}
+	extra := strings.TrimPrefix(conf, live)
+	for _, want := range []string{"listen 80;", "server_name example.com;", "root /var/lib/berth/acme;", "return 404;"} {
+		if !strings.Contains(extra, want) {
+			t.Errorf("missing %q in:\n%s", want, extra)
+		}
+	}
+	for _, bad := range []string{"443", "ssl", "301", "proxy_pass"} {
+		if strings.Contains(extra, bad) {
+			t.Errorf("the pending server contains %q:\n%s", bad, extra)
+		}
+	}
+}
+
 func TestChallengeSite(t *testing.T) {
 	conf := ChallengeSite(host(t, "troopers.spacequests.io"))
 	wellFormed(t, conf)
@@ -80,6 +139,12 @@ func TestChallengeSite(t *testing.T) {
 		if strings.Contains(conf, bad) {
 			t.Errorf("the challenge config contains %q:\n%s", bad, conf)
 		}
+	}
+	// With redirects, one server answers the challenge for every name.
+	both := ChallengeSite(host(t, "www.example.com"), host(t, "example.com"))
+	wellFormed(t, both)
+	if !strings.Contains(both, "server_name www.example.com example.com;") || strings.Count(both, "server {") != 1 {
+		t.Errorf("unexpected challenge config:\n%s", both)
 	}
 }
 

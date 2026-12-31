@@ -46,12 +46,17 @@ func CertPath(host ids.Hostname) string {
 const header = "# Managed by Berth. Changes are overwritten at the next deploy.\n"
 
 // ChallengeSite is the config of a deployment before it has a certificate: it
-// serves the Let's Encrypt challenge over HTTP and nothing else.
-func ChallengeSite(host ids.Hostname) string {
-	return header + `server {
+// serves the Let's Encrypt challenge over HTTP and nothing else, for the
+// deployment's hostname and for the hostnames that will redirect to it.
+func ChallengeSite(host ids.Hostname, redirects ...ids.Hostname) string {
+	return header + challengeServer(append([]ids.Hostname{host}, redirects...))
+}
+
+func challengeServer(hosts []ids.Hostname) string {
+	return `server {
     listen 80;
     listen [::]:80;
-    server_name ` + host.String() + `;
+    server_name ` + names(hosts) + `;
 
     location /.well-known/acme-challenge/ {
         root ` + AcmeDir + `;
@@ -63,14 +68,26 @@ func ChallengeSite(host ids.Hostname) string {
 `
 }
 
+func names(hosts []ids.Hostname) string {
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = h.String()
+	}
+	return strings.Join(out, " ")
+}
+
 // Site is the config of a deployment with a certificate. It forwards traffic to
 // the app on 127.0.0.1, not localhost: that name can resolve to IPv6, where
 // the app is not listening.
-func Site(host ids.Hostname, port int) string {
+//
+// The redirects are hostnames that the certificate names too: they send
+// every request to the deployment's URL. The pending ones are not in the
+// certificate yet, so they answer only the Let's Encrypt challenge.
+func Site(host ids.Hostname, port int, redirects, pending []ids.Hostname) string {
 	h := host.String()
 	// "listen ... http2" is what nginx 1.24 on Ubuntu 24.04 understands; the
 	// separate "http2 on" arrived in 1.25.1.
-	return header + `server {
+	conf := header + `server {
     listen 80;
     listen [::]:80;
     server_name ` + h + `;
@@ -106,6 +123,39 @@ server {
     }
 }
 `
+	if len(redirects) > 0 {
+		// The target is written out. With $host, a redirect would point at
+		// itself.
+		conf += `
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ` + names(redirects) + `;
+
+    location /.well-known/acme-challenge/ {
+        root ` + AcmeDir + `;
+    }
+    location / {
+        return 301 https://` + h + `$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ` + names(redirects) + `;
+
+    ssl_certificate     ` + certDir + `/` + h + `/fullchain.pem;
+    ssl_certificate_key ` + certDir + `/` + h + `/privkey.pem;
+
+    return 301 https://` + h + `$request_uri;
+}
+`
+	}
+	if len(pending) > 0 {
+		conf += "\n" + challengeServer(pending)
+	}
+	return conf
 }
 
 // Default is the config that drops requests for names without a deployment.
