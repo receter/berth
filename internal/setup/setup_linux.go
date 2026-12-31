@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/receter/berth/internal/api"
+	"github.com/receter/berth/internal/client"
 	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/nginx"
 	"github.com/receter/berth/internal/rootfile"
@@ -42,6 +44,37 @@ WantedBy=multi-user.target
 `
 )
 
+// ErrBusy means that setup changed nothing, because a deploy is running.
+var ErrBusy = errors.New("a deploy is running")
+
+// checkIdle returns ErrBusy while a deploy is running. Setup restarts the
+// worker, which would stop that deploy halfway. A workflow can start one at
+// any time, so whoever updates Berth may not know about it. If no worker
+// answers, there is nothing to stop.
+func checkIdle() error {
+	answer := make(chan []string, 1)
+	go func() {
+		var running []string
+		if list, err := client.Call[api.ListResponse](api.List, struct{}{}); err == nil {
+			for _, d := range list.Deployments {
+				if d.Health == api.HealthDeploying {
+					running = append(running, d.Hostname)
+				}
+			}
+		}
+		answer <- running
+	}()
+	select {
+	case running := <-answer:
+		if len(running) > 0 {
+			return fmt.Errorf("%w for %s, and restarting Berth would stop it halfway. Nothing was changed; run this again when the deploy has finished", ErrBusy, strings.Join(running, ", "))
+		}
+	case <-time.After(15 * time.Second):
+		// A worker that does not answer cannot be waited for.
+	}
+	return nil
+}
+
 // Run sets Berth up, or repairs and restarts it. It is safe to run again:
 // settings, deployments and running apps are left alone.
 //
@@ -51,11 +84,16 @@ func Run(out io.Writer, version string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("setup needs root: run it with sudo")
 	}
+	// Before anything is changed, so that the installer can put the
+	// previous version back without a restart.
+	if err := checkIdle(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(config.Binary); err != nil {
 		return fmt.Errorf("berth must be installed as %s before setup; install.sh does that", config.Binary)
 	}
 	var missing []string
-	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "systemctl", "nginx", "certbot"} {
+	for _, tool := range []string{"docker", "git", "ssh", "ssh-keygen", "useradd", "usermod", "groupadd", "systemctl", "nginx", "certbot"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			missing = append(missing, tool)
 		}
@@ -72,23 +110,40 @@ func Run(out io.Writer, version string) error {
 			return err
 		}
 	}
-	// berth-mcp runs the MCP server when an agent connects over SSH. It needs
-	// a shell for sshd to start that command with, but every key in its
-	// list is restricted to it. The home folder and the list belong to root,
-	// so the user cannot change them. The password field "*" means no
-	// password works, while keys still do.
-	if _, err := user.Lookup(config.McpUser); err != nil {
-		if err := command("useradd", "--system", "--user-group", "--no-create-home",
-			"--home-dir", config.McpHome, "--shell", "/bin/sh", "--password", "*", config.McpUser); err != nil {
+	// The worker's socket belongs to this group. The two users below are
+	// its members, so that they can connect.
+	if _, err := user.LookupGroup(config.Group); err != nil {
+		if err := command("groupadd", "--system", config.Group); err != nil {
 			return err
 		}
 	}
-	if err := makeDir(filepath.Dir(config.McpAuthorizedKeys)); err != nil {
-		return err
-	}
-	if _, err := os.Stat(config.McpAuthorizedKeys); errors.Is(err, fs.ErrNotExist) {
-		if err := rootfile.Write(config.McpAuthorizedKeys, "# Managed by Berth. Change this list with \"berth mcp-key\", not by hand.\n"); err != nil {
+	// berth-mcp runs the MCP server when an agent connects over SSH, and
+	// berth-deploy deploys one deployment when a remote-deploy key connects.
+	// Each needs a shell for sshd to start that command with, but every key
+	// in its list is restricted to it. The home folder and the list belong
+	// to root, so the user cannot change them. The password field "*" means
+	// no password works, while keys still do.
+	for _, u := range []struct{ name, home, keys, command string }{
+		{config.McpUser, config.McpHome, config.McpAuthorizedKeys, "berth mcp-key"},
+		{config.DeployUser, config.DeployHome, config.DeployAuthorizedKeys, "berth remote-deploy"},
+	} {
+		if _, err := user.Lookup(u.name); err != nil {
+			if err := command("useradd", "--system", "--user-group", "--no-create-home",
+				"--home-dir", u.home, "--shell", "/bin/sh", "--password", "*", u.name); err != nil {
+				return err
+			}
+		}
+		// Also for a user that an older version created without the group.
+		if err := command("usermod", "--append", "--groups", config.Group, u.name); err != nil {
 			return err
+		}
+		if err := makeDir(filepath.Dir(u.keys)); err != nil {
+			return err
+		}
+		if _, err := os.Stat(u.keys); errors.Is(err, fs.ErrNotExist) {
+			if err := rootfile.Write(u.keys, "# Managed by Berth. Change this list with \""+u.command+"\", not by hand.\n"); err != nil {
+				return err
+			}
 		}
 	}
 	// berth-git fetches code and owns the checkouts. It cannot log in and
@@ -148,6 +203,11 @@ machine, allow that key here, say whose repos it may add, then connect:
 The last option lets the first connection trust this server's host key without
 a question, which an agent could not answer. Later changes of that key are
 still refused.
+
+To let a GitHub workflow deploy one deployment whenever its branch is pushed,
+see "Deploy from a GitHub workflow" in the README, or:
+
+  sudo berth remote-deploy
 `, version, unitName, config.ProjectsDir, nginxNote, config.McpUser, address)
 	return nil
 }

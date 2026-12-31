@@ -3,12 +3,18 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sudo bash
 #
-# To install a binary you built yourself instead of the latest release:
-#
-#   sudo BERTH_BINARY=./berth-linux-amd64 bash install.sh
-#
 # Running it again updates Berth. Settings, deployments and running apps are
 # left alone. The script never changes SSH, firewall rules or existing nginx sites.
+# While a deploy is running it updates nothing, because the restart would
+# stop that deploy halfway.
+#
+# To install a certain version instead of the latest, for example to go back:
+#
+#   curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sudo BERTH_VERSION=0.2.1 bash
+#
+# To install a binary you built yourself:
+#
+#   sudo BERTH_BINARY=./berth-linux-amd64 bash install.sh
 set -euo pipefail
 
 REPO="receter/berth"
@@ -99,6 +105,11 @@ main() {
     esac
     file="berth-linux-$arch"
     base="https://github.com/$REPO/releases/latest/download"
+    if [ -n "${BERTH_VERSION:-}" ]; then
+      [[ "$BERTH_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        fail "BERTH_VERSION must be a version such as 0.2.1, not \"$BERTH_VERSION\""
+      base="https://github.com/$REPO/releases/download/v$BERTH_VERSION"
+    fi
     echo "Downloading $file"
     curl -fsSL -o "$tmp/$file" "$base/$file" || fail "could not download $base/$file"
     curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" || fail "could not download the checksums"
@@ -107,7 +118,21 @@ main() {
     mv "$tmp/$file" "$tmp/berth"
   fi
   chmod 755 "$tmp/berth"
-  "$tmp/berth" version >/dev/null || fail "the binary does not run on this machine"
+  new="$("$tmp/berth" version)" || fail "the binary does not run on this machine"
+  new="${new#berth }"
+  old=""
+  if [ -x "$BIN" ]; then
+    old="$("$BIN" version 2>/dev/null || true)"
+    old="${old#berth }"
+  fi
+  if [ -z "$old" ]; then
+    echo "Installing Berth $new"
+  elif [ "$old" = "$new" ]; then
+    echo "Berth $new is already installed; setting it up again"
+  else
+    echo "Updating Berth $old to $new"
+    echo "What changed: https://github.com/$REPO/releases"
+  fi
 
   # 4. Put it in place and hand over to "berth setup", which writes the
   # service and restarts the worker. Running apps are Docker
@@ -120,9 +145,17 @@ main() {
   fi
   install -m 755 "$tmp/berth" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
-  if "$BIN" setup; then
+  status=0
+  "$BIN" setup || status=$?
+  if [ "$status" -eq 0 ]; then
     rm -f "$previous"
     return
+  fi
+  # Exit code 3: a deploy is running, and setup has said so. It changed
+  # nothing, so the previous version goes back without a restart.
+  if [ "$status" -eq 3 ] && [ -n "$previous" ]; then
+    mv -f "$previous" "$BIN"
+    fail "nothing was updated"
   fi
   if [ -n "$previous" ]; then
     echo "install.sh: the new version did not start; restoring the previous one" >&2

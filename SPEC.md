@@ -4,7 +4,7 @@ Dec 28, 2026
 
 ## Scope
 
-Version 1 of Berth is a single Go program that deploys trusted Docker Compose projects from git to one server, each at its own HTTPS URL. An agent runs it through MCP over SSH.
+Version 1 of Berth is a single Go program that deploys trusted Docker Compose projects from git to one server, each at its own HTTPS URL. An agent runs it through MCP over SSH. A GitHub workflow can deploy a deployment whenever its branch is pushed.
 
 A repo can have several deployments, such as production and dev. Each one is identified by its URL and has its own branch, data, secrets, port and deploy key.
 
@@ -12,7 +12,7 @@ A repo can have several deployments, such as production and dev. Each one is ide
 | --- | --- | --- |
 | Projects | Trusted Node and SQLite projects with a Compose file | Other people’s code, MariaDB projects |
 | Interface | Command line and MCP | Admin web UI |
-| Access | SSH, with a key that can only start the MCP server | A VPN such as WireGuard |
+| Access | SSH, with a key that can only start the MCP server, or a key that can only deploy one deployment | A VPN such as WireGuard, webhooks |
 | URLs | One hostname per deployment, on any domain | Several hostnames per deployment, such as `www` |
 | DNS | Records created by hand; one wildcard record can cover all subdomains | DNS API calls |
 | Certificates | One Let’s Encrypt certificate per deployment | Wildcard certificates |
@@ -62,9 +62,10 @@ The worker accepts requests only through a local Unix socket. The command line u
 
 Each deployment’s folder is named after its hostname, such as `/srv/berth/isdf.spacequests.io`. The checkout has its own subfolder to keep the deploy key out of git and Docker builds.
 
-Berth uses two system users, however many deployments there are. Neither can use Docker.
+Berth uses three system users, however many deployments there are. None of them can use Docker.
 
 - **`berth-mcp`** runs the MCP server and has no access to the deployment folders. It can log in over SSH, but only with keys that are restricted to starting the MCP server.
+- **`berth-deploy`** starts a deploy when a remote-deploy key connects, for example from a GitHub workflow. It has no access to the deployment folders either. It can log in over SSH, but only with keys that are each restricted to deploying one deployment.
 - **`berth-git`** fetches code and owns the checkouts, so `git` never runs as root. It cannot log in.
 
 Berth has no config file. Its two settings are kept in `state.json` and changed with `berth config set`, on the server’s command line only:
@@ -155,6 +156,7 @@ An agent is held to two limits that the command line does not have, because root
 | Set the default domain | `berth config set default_domain <domain>` | None | The settings |
 | Say whose repos an agent may add | `berth config set allowed_owners <owner,owner>` | None | The settings |
 | Allow an agent’s SSH key | `berth mcp-key add <public key>` | None | The keys that may start the MCP server |
+| Let a workflow deploy one deployment | `berth remote-deploy add <url> <public key>` | None | The keys that may deploy from outside, and the step to add to a workflow |
 | Read a Docker guide | `berth guide <stack>` | `get_guide` | Guide text and template files |
 | Check a repo locally | `berth check .` | None | Any broken repo rules |
 
@@ -194,6 +196,15 @@ After that, Berth lists the existing deployments and asks for a number. There is
 
 Scripts must pass `--url`, and it must belong to an existing deployment, so a typo cannot create a new one. If `.env` values are missing, the deploy stops and lists their names.
 
+### From a GitHub workflow
+
+A workflow deploys a deployment by logging in over SSH as `berth-deploy`, with a remote-deploy key. `berth remote-deploy add <url> <public key>` allows such a key for one deployment, and `berth remote-deploy` lists them.
+
+- The key starts one fixed command, whatever the workflow asks for: a deploy of that deployment from the branch it already has. The workflow passes nothing in, so it cannot choose a repo, a branch or a URL.
+- The connection prints each step and the result, and ends with an error if the deploy fails. It never prints the deploy log, because workflow logs of a public repo are public. The log stays on the server.
+- One key serves one deployment. Removing a deployment removes its keys.
+- The workflow does not check the server’s host key; the README says how to add that check by hand.
+
 ### Over MCP
 
 Every tool that acts on a deployment requires its URL, so the agent never guesses between dev and production. Adding a deployment is a separate tool because Claude Code has to add the key to GitHub before the first deploy.
@@ -201,6 +212,8 @@ Every tool that acts on a deployment requires its URL, so the agent never guesse
 Secrets come after the first `deploy` call. That deploy fetches the code and, if names from `.env.example` have no value, stops and lists them. Only then does the server know which names `set_env` may set.
 
 `deploy` returns immediately because a build can outlast an MCP request. The agent then polls `status` until the deploy succeeds or fails.
+
+A deployment with a remote-deploy key is shown to the agent as deployed by a workflow. Asked to deploy it, the agent tells the user that a push deploys it. The `deploy` tool starts nothing for such a deployment unless it is called with `by_hand`, which the agent sets only after the user has asked for a deploy by hand. The general guide tells the agent how to set up a workflow; the one step on the server needs sudo, so the user runs it.
 
 ### Input rules
 
@@ -249,7 +262,7 @@ Certbot’s timer renews certificates and reloads nginx afterwards. Berth keeps 
 
 ### Remove a deployment
 
-`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
+`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, its remote-deploy keys, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
 
 ### Server restart
 
@@ -264,6 +277,7 @@ An agent key reaches further than one branch: its holder can deploy any branch o
 - **Network:** the provider’s firewall allows only TCP 22, 80 and 443. Berth does not manage the firewall.
 - **Access:** MCP runs over SSH. Its key is listed for `berth-mcp` with a forced command, so it can start the MCP server and nothing else: no shell and no forwarding. Use a key made for this purpose.
 - **Privileges:** the MCP server runs unprivileged and can only send the worker the fixed actions listed above. The worker knows who is on the other end of its socket, and offers `berth-mcp` only those.
+- **Remote deploys:** a remote-deploy key is listed for `berth-deploy` with a forced command that names one deployment, so it can deploy that deployment and nothing else: no shell and no forwarding. The worker offers `berth-deploy` only the start of a deploy and its status. With such a key in a workflow, a push to the branch reaches the server without anyone deploying it by hand.
 - **Agents:** an agent can add deployments only for the owners in `allowed_owners`, and set only `.env` names that the repo’s `.env.example` lists. Both lists are out of its reach: one is changed with sudo on the server, the other by a push to the repo.
 - **Commands:** the worker starts `git`, `docker`, `nginx` and `certbot` with separate arguments, never through a shell.
 - **Git:** deploy keys are read-only and unique to each deployment. GitHub’s SSH host key is pinned during setup.
@@ -290,10 +304,12 @@ The script:
 `berth setup`:
 
 1. Asks no questions. The default domain is set afterwards with `berth config set`.
-2. Creates the `berth-mcp` and `berth-git` users, folders and the worker’s systemd service, and pins GitHub’s SSH host key.
+2. Creates the `berth-mcp`, `berth-deploy` and `berth-git` users, folders and the worker’s systemd service, and pins GitHub’s SSH host key.
 3. Starts the worker and prints how to connect Claude Code: the command that allows an SSH key to use MCP, and the command to run on the dev machine.
 
-Running the script again updates the binary and restarts the tool. Settings, deployments and running apps are left alone. If the new version doesn’t start, the script restores the previous one.
+Running the script again updates the binary and restarts the tool. It says which version replaces which. Settings, deployments and running apps are left alone. If the new version doesn’t start, the script restores the previous one.
+
+While a deploy is running, `berth setup` changes nothing and the script updates nothing, because restarting the worker would stop that deploy halfway. With `BERTH_VERSION` set, the script installs that release instead of the latest, which is also the way back to an older version.
 
 The script never changes SSH settings, firewall rules or nginx sites that were there before it. It lists the ports the provider’s firewall should allow, to be set by hand, because an automatic mistake there could lock you out.
 

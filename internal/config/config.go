@@ -1,5 +1,5 @@
 // Package config names the fixed paths and users on the server. Berth has no
-// config file: its one setting, the default domain, is kept in the state.
+// config file: its two settings are kept in the state.
 package config
 
 // Fixed paths and names on the server.
@@ -18,4 +18,13 @@ const (
 	McpUser           = "berth-mcp"
 	McpHome           = "/var/lib/berth/mcp-home"
 	McpAuthorizedKeys = McpHome + "/.ssh/authorized_keys"
+	// DeployUser is who a remote-deploy key logs in as, for example from a
+	// GitHub workflow. Each key in its list starts the deploy of one
+	// deployment. Home and list belong to root, as for McpUser.
+	DeployUser           = "berth-deploy"
+	DeployHome           = "/var/lib/berth/deploy-home"
+	DeployAuthorizedKeys = DeployHome + "/.ssh/authorized_keys"
+	// Group is the group of the worker's socket. McpUser and DeployUser are
+	// its members, so that they can connect.
+	Group = "berth"
 )

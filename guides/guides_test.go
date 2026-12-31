@@ -19,6 +19,12 @@ func TestStacks(t *testing.T) {
 	if !strings.Contains(General(), "Repo rules") {
 		t.Error("the general guide does not explain the repo rules")
 	}
+	// An agent that is asked for deploys from a workflow finds the steps here.
+	for _, want := range []string{"## Deploy from a GitHub workflow", "sudo berth remote-deploy add", "berth-deploy@", "deployed_by_workflow"} {
+		if !strings.Contains(General(), want) {
+			t.Errorf("the general guide does not mention %q", want)
+		}
+	}
 }
 
 func TestGetUnknown(t *testing.T) {

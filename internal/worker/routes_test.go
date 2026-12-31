@@ -35,7 +35,8 @@ func serverFor(t *testing.T, who *caller) (*httptest.Server, *Worker) {
 	}
 	w := &Worker{
 		store: store, projectsDir: filepath.Join(t.TempDir(), "projects"), ctx: context.Background(), busy: map[string]bool{},
-		keysPath: filepath.Join(t.TempDir(), ".ssh", "authorized_keys"),
+		keysPath:       filepath.Join(t.TempDir(), ".ssh", "authorized_keys"),
+		deployKeysPath: filepath.Join(t.TempDir(), ".ssh", "authorized_keys"),
 	}
 	routes := w.routes()
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {

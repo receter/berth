@@ -28,6 +28,10 @@ create_deployment only accepts repos of the GitHub owners that were allowed on t
 
 deploy returns at once. Poll status until the deploy has succeeded or failed.
 
+Some deployments are deployed by a workflow, such as a GitHub workflow, whenever their branch is pushed: deployed_by_workflow is true for them. When the user asks to deploy one, do not deploy it. Tell them that pushing to its branch deploys it. deploy starts nothing for such a deployment unless by_hand is true; set that only after the user has said that they want a deploy by hand, for example to apply changed .env values without a push.
+
+If the user wants a workflow to deploy a deployment on every push, call get_guide: the last section of the general guide says how. One step needs sudo on the server, so the user has to run it.
+
 Secrets can be set with set_env but never read back, and only under the names that the repo's .env.example lists. The server learns those names when a deploy fetches the code, so deploy first. If the deploy stops because values are missing, ask the user for them, or generate the ones that are random secrets, then deploy again.
 
 If a project has no Docker files yet, call get_guide and write them on the dev machine before the first deploy. Run "npx @receter/berth check ." there before pushing; every deploy runs the same rules again.
@@ -57,7 +61,7 @@ func New(version string) *mcp.Server {
 	}, createDeployment)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "deploy",
-		Description: "Deploy or redeploy the deployment at a URL from its branch. Returns a deploy ID at once; poll status until it has succeeded or failed. The app is down for a few seconds while it is replaced.",
+		Description: "Deploy or redeploy the deployment at a URL from its branch. Returns a deploy ID at once; poll status until it has succeeded or failed. The app is down for a few seconds while it is replaced. For a deployment that a workflow deploys, it starts nothing and says so, unless by_hand is true.",
 	}, deploy)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "status",
@@ -104,13 +108,14 @@ type deploymentInfo struct {
 	RunningCommit string      `json:"running_commit,omitempty"`
 	AppHealth     string      `json:"app_health" jsonschema:"up, down, deploying or not deployed yet"`
 	SiteLive      bool        `json:"site_live" jsonschema:"whether the URL is served over HTTPS"`
+	ByWorkflow    bool        `json:"deployed_by_workflow" jsonschema:"true if a workflow deploys it whenever its branch is pushed; leave its deploys to the workflow"`
 	LastDeploy    *deployInfo `json:"last_deploy,omitempty"`
 }
 
 func describe(d api.Deployment) deploymentInfo {
 	out := deploymentInfo{
 		URL: d.Hostname, Repo: d.Repo, Branch: d.Branch, RunningCommit: d.LiveCommit,
-		AppHealth: d.Health, SiteLive: d.SiteLive,
+		AppHealth: d.Health, SiteLive: d.SiteLive, ByWorkflow: d.RemoteDeploy,
 	}
 	if dp := d.Deploy; dp != nil {
 		out.LastDeploy = &deployInfo{
@@ -165,17 +170,38 @@ func createDeployment(ctx context.Context, _ *mcp.CallToolRequest, in createInpu
 	}, nil
 }
 
+type deployInput struct {
+	URL    string `json:"url" jsonschema:"the URL of the deployment, such as shop.example.com"`
+	ByHand bool   `json:"by_hand,omitempty" jsonschema:"only for a deployment that a workflow deploys: true once the user has said that they want a deploy by hand anyway"`
+}
+
 type deployOutput struct {
-	DeployID int64  `json:"deploy_id"`
+	Started  bool   `json:"started" jsonschema:"false if nothing was deployed, because a workflow deploys this deployment"`
+	DeployID int64  `json:"deploy_id,omitempty"`
 	NextStep string `json:"next_step"`
 }
 
-func deploy(ctx context.Context, _ *mcp.CallToolRequest, in urlInput) (*mcp.CallToolResult, deployOutput, error) {
-	r, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: ids.URLHost(in.URL)})
+func deploy(ctx context.Context, _ *mcp.CallToolRequest, in deployInput) (*mcp.CallToolResult, deployOutput, error) {
+	host := ids.URLHost(in.URL)
+	// A workflow that deploys on every push should stay the one way a
+	// deployment changes, so its deploys are not doubled by habit. The
+	// worker allows the deploy; this only makes the agent ask first.
+	if !in.ByHand {
+		st, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: host})
+		if err != nil {
+			return nil, deployOutput{}, err
+		}
+		if st.RemoteDeploy {
+			return nil, deployOutput{NextStep: fmt.Sprintf("Nothing was deployed. A workflow deploys %s: pushing to the branch %q of %s starts a deploy. "+
+				"Tell the user that. Only if they then ask for a deploy by hand, for example to apply changed .env values without a push, call deploy again with by_hand true.",
+				st.Hostname, st.Branch, st.Repo)}, nil
+		}
+	}
+	r, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: host})
 	if err != nil {
 		return nil, deployOutput{}, err
 	}
-	return nil, deployOutput{DeployID: r.DeployID, NextStep: "Call status with the same url every few seconds until last_deploy.status is succeeded or failed."}, nil
+	return nil, deployOutput{Started: true, DeployID: r.DeployID, NextStep: "Call status with the same url every few seconds until last_deploy.status is succeeded or failed."}, nil
 }
 
 type statusOutput struct {

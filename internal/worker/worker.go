@@ -29,10 +29,11 @@ import (
 )
 
 type Worker struct {
-	store       *state.Store
-	projectsDir string          // holds one folder per deployment
-	keysPath    string          // the authorized_keys file of berth-mcp
-	ctx         context.Context // cancelled when the worker stops
+	store          *state.Store
+	projectsDir    string          // holds one folder per deployment
+	keysPath       string          // the authorized_keys file of berth-mcp
+	deployKeysPath string          // the authorized_keys file of berth-deploy
+	ctx            context.Context // cancelled when the worker stops
 
 	admin   sync.Mutex      // serializes create and remove
 	mu      sync.Mutex      // guards busy
@@ -57,8 +58,8 @@ func Run() error {
 		return errors.New("the worker must run as root; systemd starts it as berth-worker.service")
 	}
 	log.SetFlags(0) // the journal adds the time
-	// Setup creates the state folder and the berth-mcp user, and systemd
-	// creates the folder of the socket.
+	// Setup creates the state folder, the users and their group, and
+	// systemd creates the folder of the socket.
 	store, err := state.Open(config.StateDir)
 	if err != nil {
 		return err
@@ -78,13 +79,14 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	// Root, and the group of berth-mcp so that the MCP server can connect.
-	// Who connected decides what they may do; see callerOf.
-	mcp, err := user.Lookup(config.McpUser)
+	// Root, and the group that berth-mcp and berth-deploy are members of,
+	// so that they can connect. Who connected decides what they may do;
+	// see callerOf.
+	group, err := user.LookupGroup(config.Group)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; \"berth setup\" creates it", err)
 	}
-	gid, err := strconv.Atoi(mcp.Gid)
+	gid, err := strconv.Atoi(group.Gid)
 	if err != nil {
 		return err
 	}
@@ -94,7 +96,10 @@ func Run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	w := &Worker{store: store, projectsDir: config.ProjectsDir, keysPath: config.McpAuthorizedKeys, ctx: ctx, busy: map[string]bool{}}
+	w := &Worker{
+		store: store, projectsDir: config.ProjectsDir, ctx: ctx, busy: map[string]bool{},
+		keysPath: config.McpAuthorizedKeys, deployKeysPath: config.DeployAuthorizedKeys,
+	}
 	srv := &http.Server{
 		Handler:           w.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -131,6 +136,29 @@ func Run() error {
 type caller struct {
 	source string // for the audit log
 	admin  bool   // root on the server; may use every action
+	// A remote-deploy key: may start a deploy and follow it, nothing else.
+	deployOnly bool
+}
+
+// access says who may use an action. Each level includes the ones before it.
+type access int
+
+const (
+	forRoot         access = iota // only root on the server's command line
+	forAgents                     // also an agent over MCP
+	forRemoteDeploy               // also a remote-deploy key
+)
+
+// may tells whether the caller may use an action of the given level, and
+// if not, why.
+func (c caller) may(level access) error {
+	switch {
+	case c.admin, level == forRemoteDeploy, level == forAgents && !c.deployOnly:
+		return nil
+	case c.deployOnly:
+		return errors.New("a remote-deploy key can only deploy")
+	}
+	return errors.New("this action is only available on the server's command line")
 }
 
 type callerKey struct{}
@@ -148,7 +176,8 @@ func isAdmin(ctx context.Context) bool {
 
 // callerOf asks the kernel which user is on the other end of a socket. Root
 // is the command line. berth-mcp is the MCP server, and gets only the
-// actions an agent may use. Anyone else gets nothing.
+// actions an agent may use. berth-deploy is a remote-deploy key, and can
+// only deploy. Anyone else gets nothing.
 func callerOf(c net.Conn) (caller, bool) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
@@ -168,40 +197,44 @@ func callerOf(c net.Conn) (caller, bool) {
 	if cred.Uid == 0 {
 		return caller{source: "cli", admin: true}, true
 	}
-	if u, err := user.Lookup(config.McpUser); err == nil && u.Uid == strconv.FormatUint(uint64(cred.Uid), 10) {
+	uid := strconv.FormatUint(uint64(cred.Uid), 10)
+	if u, err := user.Lookup(config.McpUser); err == nil && u.Uid == uid {
 		return caller{source: "mcp"}, true
+	}
+	if u, err := user.Lookup(config.DeployUser); err == nil && u.Uid == uid {
+		return caller{source: "remote-deploy", deployOnly: true}, true
 	}
 	return caller{}, false
 }
 
 func (w *Worker) routes() http.Handler {
 	mux := http.NewServeMux()
-	// What an agent may do over MCP.
-	route(mux, w, api.Create, true, true, w.create)
-	route(mux, w, api.Env, true, true, w.env)
-	route(mux, w, api.Deploy, true, true, w.deploy)
-	route(mux, w, api.Logs, true, true, w.logs)
-	// These only read, and status is polled during a deploy, so they stay
-	// out of the audit log.
-	route(mux, w, api.Status, true, false, w.status)
-	route(mux, w, api.List, true, false, w.list)
+	// What a remote-deploy key may do: start a deploy and follow it. Status
+	// is polled during a deploy, so it stays out of the audit log.
+	route(mux, w, api.Deploy, forRemoteDeploy, true, w.deploy)
+	route(mux, w, api.Status, forRemoteDeploy, false, w.status)
+	// What an agent may also do over MCP. List only reads.
+	route(mux, w, api.Create, forAgents, true, w.create)
+	route(mux, w, api.Env, forAgents, true, w.env)
+	route(mux, w, api.Logs, forAgents, true, w.logs)
+	route(mux, w, api.List, forAgents, false, w.list)
 	// Only on the server's command line.
-	route(mux, w, api.Access, false, false, w.access)
-	route(mux, w, api.Remove, false, true, w.remove)
-	route(mux, w, api.Config, false, true, w.config)
-	route(mux, w, api.McpKey, false, true, w.mcpKey)
+	route(mux, w, api.Access, forRoot, false, w.access)
+	route(mux, w, api.Remove, forRoot, true, w.remove)
+	route(mux, w, api.Config, forRoot, true, w.config)
+	route(mux, w, api.McpKey, forRoot, true, w.mcpKey)
+	route(mux, w, api.RemoteDeploy, forRoot, true, w.remoteDeploy)
 	return mux
 }
 
-func route[Req, Resp any](mux *http.ServeMux, w *Worker, action string, forAgents, audited bool, fn func(context.Context, Req) (Resp, error)) {
+func route[Req, Resp any](mux *http.ServeMux, w *Worker, action string, level access, audited bool, fn func(context.Context, Req) (Resp, error)) {
 	mux.HandleFunc("POST /v1/"+action, func(rw http.ResponseWriter, r *http.Request) {
 		who, known := r.Context().Value(callerKey{}).(caller)
 		if !known {
 			writeJSON(rw, http.StatusForbidden, api.Error{Error: "this user may not use Berth; run the command with sudo"})
 			return
 		}
-		if !who.admin && !forAgents {
-			err := errors.New("this action is only available on the server's command line")
+		if err := who.may(level); err != nil {
 			w.audit(who.source, action, "-", "", err)
 			writeJSON(rw, http.StatusForbidden, api.Error{Error: err.Error()})
 			return
@@ -278,6 +311,15 @@ func describe(req any) (target, detail string) {
 			return "-", "remove a key"
 		}
 		return "-", "list keys"
+	case api.RemoteDeployRequest:
+		switch {
+		case r.Add != "":
+			hostname, detail = r.Hostname, "add a remote-deploy key"
+		case r.Remove != 0:
+			return "-", "remove a key"
+		default:
+			return "-", "list keys"
+		}
 	case api.ConfigRequest:
 		if r.Key == "default_domain" || r.Key == "allowed_owners" {
 			return "-", "set " + r.Key

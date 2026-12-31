@@ -16,6 +16,7 @@ Berth is made for a handful of your own projects on one server. It is not a plat
 - [Deploy again](#deploy-again)
 - [Secrets](#secrets)
 - [Deploy with Claude Code](#deploy-with-claude-code)
+- [Deploy from a GitHub workflow](#deploy-from-a-github-workflow)
 - [Commands](#commands)
 - [Update Berth](#update-berth)
 - [Where things are](#where-things-are)
@@ -252,6 +253,8 @@ In a script there is no one to answer, so pass the URL of an existing deployment
 sudo berth deploy you/shop --url shop.example.com
 ```
 
+To have every push deployed without this command, see [Deploy from a GitHub workflow](#deploy-from-a-github-workflow).
+
 To undo a bad version, revert the commit in git and deploy again. Berth has no rollback, and a revert does not undo changes the app made to its database.
 
 ## Secrets
@@ -310,7 +313,7 @@ The agent has these tools:
 | --- | --- |
 | `list_deployments` | Lists all deployments |
 | `create_deployment` | Adds a deployment of an allowed owner's repo and returns its deploy key |
-| `deploy` | Starts a deploy and returns at once |
+| `deploy` | Starts a deploy and returns at once. Leaves a deployment that a workflow deploys alone, unless you asked for a deploy by hand |
 | `status` | Shows the progress and result of a deploy |
 | `logs` | Returns the last 200 lines of app output, with secrets masked |
 | `set_env` | Sets, generates or removes secrets listed in `.env.example`; never returns a value |
@@ -324,6 +327,75 @@ The agent has these tools:
 - Any MCP client that can start a server with a command can use the same `ssh` command.
 
 `sudo berth mcp-key` lists the allowed keys, and `sudo berth mcp-key remove 1` removes the first.
+
+## Deploy from a GitHub workflow
+
+A workflow can deploy a deployment whenever its branch is pushed, so that nobody has to run `berth deploy`. It logs in to the server with a key that can deploy this one deployment, and do nothing else.
+
+Deploy the project by hand first, so that its secrets are set and it works. Then:
+
+1. On your dev machine, make a key for this deployment without a passphrase, and store the private half as a secret of the repo:
+
+   ```
+   ssh-keygen -t ed25519 -N "" -C "shop.example.com workflow" -f berth_deploy
+   gh secret set BERTH_DEPLOY_KEY --repo you/shop < berth_deploy
+   ```
+
+2. On the server, allow the public half for the deployment. It is the one line in `berth_deploy.pub`:
+
+   ```
+   sudo berth remote-deploy add shop.example.com 'ssh-ed25519 AAAA... shop.example.com workflow'
+   ```
+
+3. On your dev machine, delete both halves. GitHub and the server have what they need:
+
+   ```
+   rm berth_deploy berth_deploy.pub
+   ```
+
+4. In the repo, add `.github/workflows/deploy.yml` with your server's address, and push it:
+
+   ```yaml
+   name: Deploy
+   on:
+     push:
+       branches: [main]
+   concurrency: deploy
+   jobs:
+     deploy:
+       runs-on: ubuntu-latest
+       steps:
+         - name: Deploy with Berth
+           env:
+             BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
+           run: |
+             install -m 600 /dev/null key
+             echo "$BERTH_DEPLOY_KEY" > key
+             ssh -i key -o StrictHostKeyChecking=accept-new berth-deploy@203.0.113.10
+   ```
+
+From then on every push to `main` is deployed. The workflow run shows the steps of the deploy, and fails if the deploy fails.
+
+- **A push now goes live by itself.** Until now someone had to deploy it. Protect the branch, because whoever can push to it can take over the server.
+- The key can only start a deploy of this one deployment, from the branch it already has. The workflow cannot pass anything in, and the key opens no shell. A leaked key can redeploy the site and nothing more.
+- `branches` must name the deployment's branch. To run tests first, put them in a job that the deploy job `needs`.
+- The deploy log is not printed, because the workflow logs of a public repo are public. After a failed deploy, read it on the server with `sudo berth status shop.example.com`.
+- `concurrency` makes runs wait for each other. Berth refuses a deploy while another one is running for the same deployment.
+- `sudo berth deploy` still works. An agent is told that a workflow deploys the deployment, and leaves it alone unless you ask it for a deploy by hand.
+- `sudo berth remote-deploy` lists the keys, and `sudo berth remote-deploy remove 1` removes the first. Removing a deployment removes its keys.
+
+The workflow does not check which server it reaches, because a new runner knows no host keys. Someone who can pose as your server could make a run look successful, but could not deploy anything or learn a secret. To have it checked, store the line that `ssh-keygen -F 203.0.113.10` prints on your dev machine as the secret `BERTH_KNOWN_HOSTS`, and change the end of the step:
+
+```yaml
+        env:
+          BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
+          BERTH_KNOWN_HOSTS: ${{ secrets.BERTH_KNOWN_HOSTS }}
+        run: |
+          install -m 600 /dev/null key
+          echo "$BERTH_DEPLOY_KEY" > key
+          echo "$BERTH_KNOWN_HOSTS" > known_hosts
+          ssh -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes berth-deploy@203.0.113.10
+```
 
 ## Commands
 
@@ -342,6 +414,7 @@ On the server, with `sudo`:
 | `berth config set default_domain <domain>` | Changes the domain that URLs are suggested under |
 | `berth config set allowed_owners <owner,owner>` | Changes whose repos an agent may add deployments for |
 | `berth mcp-key [add <key> \| remove <number>]` | Shows or changes which SSH keys an agent may use |
+| `berth remote-deploy [add <url> <key> \| remove <number>]` | Shows or changes which SSH keys may [deploy from a workflow](#deploy-from-a-github-workflow) |
 | `berth setup` | Repairs Berth's own files and restarts its service |
 
 A `<target>` is a URL such as `shop.example.com`, or a repo such as `you/shop` if it has only one deployment.
@@ -362,7 +435,7 @@ Anywhere, including the dev machine through `npx @receter/berth`:
 sudo berth remove shop-dev.example.com
 ```
 
-This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site and the certificate. Berth lists that and asks you to type the URL before it does anything. The deploy key stays listed on GitHub and can be deleted there.
+This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site, the certificate and its remote-deploy keys. Berth lists that and asks you to type the URL before it does anything. The deploy key stays listed on GitHub and can be deleted there.
 
 ## Update Berth
 
@@ -372,7 +445,18 @@ Run the install command again:
 curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sudo bash
 ```
 
-It replaces the program and restarts the service. Settings, deployments and running apps are left alone, and sites stay up. If the new version does not start, the script puts the previous one back.
+It says which version it replaces, with a link to what changed, then replaces the program and restarts the service. Settings, deployments and running apps are left alone, and sites stay up. If the new version does not start, the script puts the previous one back.
+
+- While a deploy is running, the script updates nothing and says so, because the restart would stop that deploy halfway. Run it again when the deploy has finished.
+- An agent that is connected during the update keeps the old tools until it reconnects.
+
+To install a certain version instead of the latest, for example to go back to the one before:
+
+```
+curl -fsSL https://raw.githubusercontent.com/receter/berth/main/install.sh | sudo BERTH_VERSION=0.2.1 bash
+```
+
+An older version knows nothing of what a newer one added, so read the release notes in between before going back.
 
 On a dev machine, `npx @receter/berth` fetches the current version by itself.
 

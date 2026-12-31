@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"github.com/receter/berth/internal/mcpserver"
@@ -17,7 +18,11 @@ func runSetup(version string, args []string) error {
 	if len(args) != 0 {
 		return usageError("berth setup")
 	}
-	return setup.Run(os.Stdout, version)
+	err := setup.Run(os.Stdout, version)
+	if errors.Is(err, setup.ErrBusy) {
+		return exitError{code: exitBusy, err: err}
+	}
+	return err
 }
 
 // runMcp serves MCP on standard input and output. SSH starts it for an

@@ -16,6 +16,8 @@ const (
 	Remove = "remove" // server command line only; never offered over MCP
 	Config = "config" // server command line only; never offered over MCP
 	McpKey = "mcpkey" // server command line only; never offered over MCP
+	// Server command line only; never offered over MCP.
+	RemoteDeploy = "remotedeploy"
 )
 
 // Deploy steps, in order.
@@ -80,6 +82,9 @@ type Deployment struct {
 	Health     string      `json:"health"`    // of the app on its local port
 	SiteLive   bool        `json:"site_live"` // nginx serves the hostname over HTTPS
 	Deploy     *DeployInfo `json:"deploy,omitempty"`
+	// A remote-deploy key exists, so something outside, usually a GitHub
+	// workflow, deploys this deployment when its branch is pushed.
+	RemoteDeploy bool `json:"remote_deploy,omitempty"`
 }
 
 type DeployInfo struct {
@@ -154,6 +159,25 @@ type McpKeyResponse struct {
 }
 
 type McpKeyInfo struct {
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	Comment     string `json:"comment"`
+}
+
+// RemoteDeployRequest lists the SSH keys that may deploy from outside, such
+// as from a GitHub workflow, after adding or removing one if asked to.
+type RemoteDeployRequest struct {
+	Hostname string `json:"hostname,omitempty"` // with Add: the one deployment the key may deploy
+	Add      string `json:"add,omitempty"`      // a public key, as in an id_ed25519.pub file
+	Remove   int    `json:"remove,omitempty"`   // the number of a key in the list, from 1
+}
+
+type RemoteDeployResponse struct {
+	Keys []RemoteDeployKey `json:"keys"`
+}
+
+type RemoteDeployKey struct {
+	Hostname    string `json:"hostname"`
 	Type        string `json:"type"`
 	Fingerprint string `json:"fingerprint"`
 	Comment     string `json:"comment"`

@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -25,6 +26,9 @@ On the server (run with sudo):
   berth config set default_domain <domain>      The domain suggested for new URLs
   berth config set allowed_owners <owner,owner> The GitHub owners an agent may add deployments for
   berth mcp-key [add <key> | remove <n>]  Show or change which SSH keys an agent may connect with
+  berth remote-deploy [add <url> <key> | remove <n>]
+                                      Show or change which SSH keys may deploy from outside,
+                                      such as from a GitHub workflow; each key deploys one URL
   berth setup                         Set up or repair Berth itself
 
 A <target> is a URL such as shop.example.com, or a repo such as you/shop.
@@ -71,6 +75,8 @@ func Main(args []string, version string) int {
 		err = cmdConfig(args)
 	case "mcp-key":
 		err = cmdMcpKey(args)
+	case "remote-deploy":
+		err = cmdRemoteDeploy(args)
 	case "mcp":
 		// Started by SSH for an agent, not typed by a person.
 		err = runMcp(version)
@@ -98,10 +104,27 @@ func Main(args []string, version string) int {
 		if msg := err.Error(); msg != "" {
 			fmt.Fprintln(os.Stderr, "berth:", sanitize(msg))
 		}
+		var coded exitError
+		if errors.As(err, &coded) {
+			return coded.code
+		}
 		return 1
 	}
 	return 0
 }
+
+// exitBusy is the exit code of "berth setup" when it changed nothing
+// because a deploy is running. install.sh tells it from a failed setup, and
+// then puts the previous version back without restarting anything.
+const exitBusy = 3
+
+// exitError ends a command with an exit code other than 1.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
 
 // errSilent ends a command with exit code 1 after it has printed its own
 // explanation.

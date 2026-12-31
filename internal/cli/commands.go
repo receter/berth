@@ -11,6 +11,7 @@ import (
 
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/client"
+	"github.com/receter/berth/internal/config"
 	"github.com/receter/berth/internal/ids"
 )
 
@@ -592,6 +593,9 @@ func cmdStatus(args []string) error {
 	fmt.Fprintf(w, ".env set\t%s\n", orNone(st.EnvSet))
 	fmt.Fprintf(w, ".env missing\t%s\n", orNone(st.EnvMissing))
 	fmt.Fprintf(w, "Deploy key\t%s\n", st.PublicKey)
+	if st.RemoteDeploy {
+		fmt.Fprintf(w, "Remote deploy\ta key may deploy it from outside; see \"berth remote-deploy\"\n")
+	}
 	w.Flush()
 	if dp := st.Deploy; dp != nil && dp.Status == api.DeployFailed {
 		fmt.Printf("\nThe last deploy failed:\n%s\n", indent(sanitize(dp.Error)))
@@ -660,6 +664,7 @@ func cmdRemove(args []string) error {
   - its Docker volumes and ALL DATA in them, such as its database
   - its .env with all secrets
   - its site config, certificate, checkout and deploy key
+  - the remote-deploy keys that may deploy it from outside
 
 None of this can be brought back. Type the URL to confirm: `, d.Hostname)
 	line, _ := stdin.ReadString('\n')
@@ -730,4 +735,99 @@ func cmdMcpKey(args []string) error {
 		fmt.Fprintf(w, "  %d)\t%s\t%s\t%s\n", i+1, k.Type, k.Fingerprint, k.Comment)
 	}
 	return w.Flush()
+}
+
+func cmdRemoteDeploy(args []string) error {
+	const use = "berth remote-deploy\n       berth remote-deploy add <url> '<public key>'\n       berth remote-deploy remove <number>"
+	var req api.RemoteDeployRequest
+	switch {
+	case len(args) == 0:
+	case len(args) == 2 && args[0] == "run":
+		// Started by SSH for a remote-deploy key, not typed by a person.
+		return remoteRun(args[1])
+	case len(args) >= 3 && args[0] == "add":
+		// The key is three words; accept it quoted or not.
+		req.Hostname, req.Add = ids.URLHost(args[1]), strings.Join(args[2:], " ")
+	case len(args) == 2 && args[0] == "remove":
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 1 {
+			return usageError(use)
+		}
+		req.Remove = n
+	default:
+		return usageError(use)
+	}
+	r, err := client.Call[api.RemoteDeployResponse](api.RemoteDeploy, req)
+	if err != nil {
+		return err
+	}
+	if len(r.Keys) == 0 {
+		fmt.Println("No SSH key may deploy from outside yet. Add one with: sudo berth remote-deploy add <url> '<public key>'")
+		return nil
+	}
+	fmt.Println("SSH keys that may each deploy one deployment, and nothing else:")
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	for i, k := range r.Keys {
+		fmt.Fprintf(w, "  %d)\t%s\t%s\t%s\t%s\n", i+1, k.Hostname, k.Type, k.Fingerprint, k.Comment)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if req.Add != "" {
+		fmt.Print(workflowHelp(req.Hostname))
+	}
+	return nil
+}
+
+// workflowHelp says how a GitHub workflow uses a remote-deploy key that was
+// just added.
+func workflowHelp(hostname string) string {
+	address := "<this server>"
+	if public := config.PublicAddresses(); len(public) > 0 {
+		address = public[0]
+	}
+	return fmt.Sprintf(`
+To deploy %[1]s from a GitHub workflow, store the private key as the secret
+BERTH_DEPLOY_KEY of its repo, then add this step to a workflow that runs when
+its branch is pushed:
+
+      - name: Deploy
+        env:
+          BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
+        run: |
+          install -m 600 /dev/null key
+          echo "$BERTH_DEPLOY_KEY" > key
+          ssh -i key -o StrictHostKeyChecking=accept-new %[2]s@%[3]s
+
+The key deploys %[1]s from the branch it already has, whatever the workflow
+asks for. Agents are told that a workflow deploys it, and leave it alone.
+`, hostname, config.DeployUser, address)
+}
+
+// remoteRun deploys the one deployment of a remote-deploy key and follows
+// it to the end. Its output usually ends up in a workflow log, which
+// everyone can read for a public repo. So it prints the steps and the
+// result, but never the deploy log, which holds build output.
+func remoteRun(hostname string) error {
+	started, err := client.Call[api.DeployResponse](api.Deploy, api.Target{Hostname: hostname})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Deploying %s\n", sanitize(hostname))
+	st, err := follow(hostname, started.DeployID)
+	if err != nil {
+		return err
+	}
+	d := st.Deploy
+	if d.Status == api.DeploySucceeded {
+		fmt.Printf("  Live at https://%s\n", st.Hostname)
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "\nThe deploy failed at step %q:\n%s\n", d.Step, indent(sanitize(d.Error)))
+	if len(d.Missing) > 0 {
+		fmt.Fprintf(os.Stderr, "\nSet them on the server with \"sudo berth env %s %s\", then deploy again.\n", st.Hostname, strings.Join(d.Missing, " "))
+	} else {
+		fmt.Fprintf(os.Stderr, "\nThe log is on the server: sudo berth status %s\n", st.Hostname)
+	}
+	return errSilent{}
 }

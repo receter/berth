@@ -192,7 +192,8 @@ func (w *Worker) info(ctx context.Context, d deployment, withLog bool) api.Deplo
 	out := api.Deployment{
 		Hostname: d.Hostname, Repo: d.Repo, Branch: d.Branch, Port: d.Port,
 		PublicKey: d.PublicKey, KeysURL: d.repo.KeysURL(), LiveCommit: d.LiveCommit,
-		SiteLive: exists(nginx.SitePath(d.host)) && exists(nginx.CertPath(d.host)),
+		SiteLive:     exists(nginx.SitePath(d.host)) && exists(nginx.CertPath(d.host)),
+		RemoteDeploy: hasDeployKey(w.deployKeysPath, d.host.String()),
 	}
 	if dp := d.Deploy; dp != nil {
 		out.Deploy = &api.DeployInfo{
@@ -452,6 +453,11 @@ func (w *Worker) remove(ctx context.Context, req api.Target) (struct{}, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
+	// First, so that a key can never outlive its deployment and deploy a
+	// later one at the same URL.
+	if err := dropDeployKeys(w.deployKeysPath, d.host.String()); err != nil {
+		return struct{}{}, fmt.Errorf("could not remove the remote-deploy keys, so nothing was removed: %w", err)
+	}
 	// By project name, so this works even if the checkout is broken.
 	project := d.project.String()
 	if err := runQuiet(rootCmd(ctx, "/", "docker", "compose", "-p", project, "down", "--remove-orphans", "--rmi", "local")); err != nil {

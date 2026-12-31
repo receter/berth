@@ -23,6 +23,7 @@ The worker runs as root, so these are not optional:
 - Give names, hostnames and repo addresses their own Go types that can only be created through validation.
 - Validate in the worker, even if the MCP server or command line already did.
 - Run `git` as `berth-git`, never as root.
+- A key in the list of `berth-mcp` or `berth-deploy` is only ever written by Berth, with `restrict` and a forced command. The only variable part is the hostname of a remote-deploy key, which is a validated hostname.
 - Git hands its ssh command to a shell, so that command is a constant. The path of the deploy key reaches it through an environment variable.
 - `berth-git` owns the checkout, so root must not follow symlinks when writing there. Write to a temporary file, then rename it. The deployment folder around the checkout belongs to root.
 - `docker compose config` prints resolved secrets. Never log its output or return it in an error.
@@ -61,16 +62,23 @@ The worker runs as root, so these are not optional:
 | `node:24-slim` in the guide, not Alpine | Packages with compiled parts, such as `better-sqlite3`, ship ready-made binaries for Debian more reliably. The base image is stored once for all projects, so its size matters little. |
 | The provider's firewall, not UFW | Docker publishes ports past UFW, so UFW would not protect them. One firewall also means each port is opened in one place. Decided 2026-12-27. |
 | MCP over SSH, not WireGuard | No VPN to set up, no token and no listening port. The key is restricted to starting the MCP server. SSH stays reachable. Decided 2026-12-28. |
-| `berth-mcp` has a shell, but a root-owned key list | sshd needs a shell to start the forced command. Every key in the list is written by Berth with `restrict,command="berth mcp"`, and the user cannot edit the list or its home folder. |
+| Deploys from a workflow over SSH, with a key for one deployment | It reuses what MCP has: no listening port, no token, and a forced command. A webhook would be a public entry to a root worker; polling could not wait for tests or show a result. The key reaches one URL and its fixed branch. Accepted: a push to that branch reaches the server without anyone deploying it. Decided 2026-12-31. |
+| A second user, `berth-deploy`, not `berth-mcp` for both | The worker can then tell a remote-deploy key from an agent and offer it only deploy and status, and deploying has nothing to do with MCP. Accepted: one more user, and a group, `berth`, for the socket. Decided 2026-12-31. |
+| No host key check in the workflow | A runner knows no host keys, and pinning one means a secret to copy and to update when the server is rebuilt. An impostor can fake a result, but cannot deploy or learn anything, because the key is never sent. The README says how to add the check by hand. Decided 2026-12-31. |
+| A remote deploy prints no deploy log | Workflow logs of a public repo are public, and the log holds build output. |
+| The MCP `deploy` tool holds back when a workflow deploys the deployment | An agent would otherwise double the workflow's deploys by habit. It is a guard in the MCP server, not a rule of the worker: `by_hand` gets past it once the user asks. Decided 2026-12-31. |
+| `berth-mcp` and `berth-deploy` have a shell, but root-owned key lists | sshd needs a shell to start the forced command. Every key in a list is written by Berth with `restrict` and a forced command, and the users cannot edit their list or their home folder. |
 | The official MCP SDK, although it brings eight indirect modules | The spec asks for it, and it keeps up with the protocol. A hand-written stdio server would be about 200 lines with no dependencies; reconsider if the SDK becomes a burden. Looked at again on 2026-12-30 and kept: the SDK is about 2 MB of the binary. |
 | State in a JSON file, not SQLite | The data is small and only the worker writes it. This removed the one large dependency. |
 | No config file; the two settings are in the state file | The file needed its own parser and editor for very little. Accepted: settings are changed with `berth config set`, not by hand. Decided 2026-12-30. |
 | Deployments always in `/srv/berth`, no setting for it | A disk mounted there does the same. Decided 2026-12-30. |
 | Secrets are asked for after the first clone | The names come from `.env.example`, which needs a checkout. In a terminal `deploy` asks for the missing values; over MCP it stops and lists them. |
 | Ubuntu's welcome site is removed only by the installer, and only when it installed nginx | Sites that were there before are left alone. Berth then drops unknown hostnames on port 443 only, and setup explains the clash on port 80. |
-| The worker asks the kernel who is on the socket | No token to store or leak. Root is the command line and may do everything; `berth-mcp` gets only the actions that have an MCP tool; anyone else is refused. |
+| The worker asks the kernel who is on the socket | No token to store or leak. Root is the command line and may do everything; `berth-mcp` gets only the actions that have an MCP tool; `berth-deploy` gets only deploy and status; anyone else is refused. |
 | `remove` deletes the data too | Data belongs to a URL, so a removed deployment should leave nothing behind. It warns and asks for the URL first, and has no flag that skips the question; a script can pipe the URL in. |
 | A numbered list, not an arrow-key menu | No raw terminal handling, and still no default that Enter could pick by habit. |
+| No update while a deploy is running | Restarting the worker stops a deploy halfway, and a workflow can start one at any time. `berth setup` checks first and ends with exit code 3; `install.sh` then puts the previous binary back without running its setup, which would restart the worker after all. Decided 2026-12-31. |
+| No `berth update` command, and no check for new versions | The one-line install command already updates. A command would repeat the installer in Go or start a shell pipeline as root, and a version check would add a network call to `berth version`. Decided 2026-12-31. |
 | No rollback | Accepted for version 1. Revert in git and deploy again. |
 | No backups in Berth | Daily server backups already exist. |
 

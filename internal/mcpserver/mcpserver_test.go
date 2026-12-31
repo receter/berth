@@ -31,6 +31,11 @@ func fakeWorker(t *testing.T) *[]string {
 				json.NewEncoder(rw).Encode(api.Error{Error: "there is no deployment at missing.example.com"})
 				return
 			}
+			// A deployment that a workflow deploys.
+			if st, ok := resp.(api.StatusResponse); ok && strings.Contains(string(body), "auto.example.com") {
+				st.Hostname, st.RemoteDeploy = "auto.example.com", true
+				resp = st
+			}
 			json.NewEncoder(rw).Encode(resp)
 		})
 	}
@@ -125,8 +130,28 @@ func TestTools(t *testing.T) {
 	}
 
 	out, isErr = callTool(t, s, "deploy", map[string]any{"url": "shop.example.com"})
-	if isErr || !strings.Contains(out, `"deploy_id":8`) {
+	if isErr || !strings.Contains(out, `"deploy_id":8`) || !strings.Contains(out, `"started":true`) {
 		t.Errorf("deploy = %s", out)
+	}
+
+	// A deployment that a workflow deploys is left to the workflow: the
+	// agent is told so, and nothing is deployed until the user asks for a
+	// deploy by hand.
+	out, isErr = callTool(t, s, "status", map[string]any{"url": "auto.example.com"})
+	if isErr || !strings.Contains(out, `"deployed_by_workflow":true`) {
+		t.Errorf("status of a deployment with a workflow = %s", out)
+	}
+	out, isErr = callTool(t, s, "deploy", map[string]any{"url": "auto.example.com"})
+	if isErr || !strings.Contains(out, `"started":false`) || strings.Contains(out, "deploy_id") ||
+		!strings.Contains(out, "workflow") || !strings.Contains(out, `pushing to the branch \"main\" of you/shop`) || !strings.Contains(out, "by_hand") {
+		t.Errorf("deploy of a deployment with a workflow = %s", out)
+	}
+	if strings.Contains(strings.Join(*asked, "\n"), `deploy {"hostname":"auto.example.com"}`) {
+		t.Errorf("a deployment with a workflow was deployed without by_hand:\n%s", strings.Join(*asked, "\n"))
+	}
+	out, isErr = callTool(t, s, "deploy", map[string]any{"url": "auto.example.com", "by_hand": true})
+	if isErr || !strings.Contains(out, `"deploy_id":8`) || !strings.Contains(out, `"started":true`) {
+		t.Errorf("deploy by hand = %s", out)
 	}
 
 	out, isErr = callTool(t, s, "status", map[string]any{"url": "shop.example.com"})
@@ -171,6 +196,7 @@ func TestTools(t *testing.T) {
 	for _, want := range []string{
 		`create {"repo":"you/shop","hostname":"shop.example.com","branch":""}`,
 		`deploy {"hostname":"shop.example.com"}`,
+		`deploy {"hostname":"auto.example.com"}`,
 		`env {"hostname":"shop.example.com","set":{"TOKEN":"s3cret-value-123"},"generate":["SESSION_SECRET"]}`,
 	} {
 		if !strings.Contains(all, want) {

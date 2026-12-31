@@ -18,6 +18,7 @@ import (
 
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/config"
+	"github.com/receter/berth/internal/ids"
 	"github.com/receter/berth/internal/rootfile"
 )
 
@@ -25,6 +26,12 @@ import (
 // server: no shell, no terminal, no forwarding, and one command whatever
 // the client asks for.
 const keyOptions = `restrict,command="` + config.Binary + ` mcp"`
+
+// deployOptions starts the options of a remote-deploy key. The hostname of
+// its deployment and a closing quote follow. Whatever the client asks for,
+// sshd starts this one command, so the key can deploy that deployment from
+// the branch it already has, and do nothing else.
+const deployOptions = `restrict,command="` + config.Binary + ` remote-deploy run `
 
 var (
 	keyTypes = map[string]bool{
@@ -35,7 +42,9 @@ var (
 	keyCommentRE = regexp.MustCompile(`^[A-Za-z0-9@._+ -]{0,100}$`)
 )
 
-type sshKey struct{ typ, blob, comment string }
+// sshKey is a key in one of the two lists. A remote-deploy key also names
+// the one deployment it may deploy; host is empty for a key of an agent.
+type sshKey struct{ typ, blob, comment, host string }
 
 // parsePublicKey reads a key as it stands in an id_ed25519.pub file. It
 // refuses anything else, in particular a line that brings its own options.
@@ -61,7 +70,11 @@ func parsePublicKey(line string) (sshKey, error) {
 }
 
 func (k sshKey) line() string {
-	return strings.TrimSpace(keyOptions + " " + k.typ + " " + k.blob + " " + k.comment)
+	options := keyOptions
+	if k.host != "" {
+		options = deployOptions + k.host + `"`
+	}
+	return strings.TrimSpace(options + " " + k.typ + " " + k.blob + " " + k.comment)
 }
 
 func (k sshKey) fingerprint() string {
@@ -70,8 +83,9 @@ func (k sshKey) fingerprint() string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
-// readKeys reads the keys from an authorized_keys file that Berth wrote.
-func readKeys(path string) ([]sshKey, error) {
+// readKeys reads the keys from an authorized_keys file that Berth wrote:
+// the list of remote-deploy keys, or the list of an agent's keys.
+func readKeys(path string, remote bool) ([]sshKey, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -85,9 +99,8 @@ func readKeys(path string) ([]sshKey, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		rest, ok := strings.CutPrefix(line, keyOptions+" ")
-		k, err := parsePublicKey(rest)
-		if !ok || err != nil {
+		k, ok := parseLine(line, remote)
+		if !ok {
 			return nil, fmt.Errorf("%s line %d was not written by Berth; fix or remove it by hand", path, i+1)
 		}
 		keys = append(keys, k)
@@ -95,9 +108,38 @@ func readKeys(path string) ([]sshKey, error) {
 	return keys, nil
 }
 
-func writeKeys(path string, keys []sshKey) error {
+// parseLine reads one line that Berth wrote to a key list. Any other
+// options, or a deployment name that is not a hostname, make it foreign.
+func parseLine(line string, remote bool) (sshKey, bool) {
+	host := ""
+	if remote {
+		rest, ok := strings.CutPrefix(line, deployOptions)
+		name, key, found := strings.Cut(rest, `" `)
+		parsed, err := ids.ParseHostname(name)
+		if !ok || !found || err != nil || parsed.String() != name {
+			return sshKey{}, false
+		}
+		host, line = name, key
+	} else {
+		rest, ok := strings.CutPrefix(line, keyOptions+" ")
+		if !ok {
+			return sshKey{}, false
+		}
+		line = rest
+	}
+	k, err := parsePublicKey(line)
+	k.host = host
+	return k, err == nil
+}
+
+const (
+	mcpKeysHeader    = "# Managed by Berth: SSH keys that may start the MCP server and nothing else.\n# Change this list with \"berth mcp-key\", not by hand.\n"
+	deployKeysHeader = "# Managed by Berth: SSH keys that may each deploy one deployment and nothing else.\n# Change this list with \"berth remote-deploy\", not by hand.\n"
+)
+
+func writeKeys(path, header string, keys []sshKey) error {
 	var b bytes.Buffer
-	b.WriteString("# Managed by Berth: SSH keys that may start the MCP server and nothing else.\n# Change this list with \"berth mcp-key\", not by hand.\n")
+	b.WriteString(header)
 	for _, k := range keys {
 		b.WriteString(k.line() + "\n")
 	}
@@ -124,7 +166,7 @@ func (w *Worker) mcpKey(ctx context.Context, req api.McpKeyRequest) (api.McpKeyR
 }
 
 func changeKeys(path string, req api.McpKeyRequest) ([]sshKey, error) {
-	keys, err := readKeys(path)
+	keys, err := readKeys(path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -148,5 +190,5 @@ func changeKeys(path string, req api.McpKeyRequest) ([]sshKey, error) {
 	default:
 		return keys, nil
 	}
-	return keys, writeKeys(path, keys)
+	return keys, writeKeys(path, mcpKeysHeader, keys)
 }
