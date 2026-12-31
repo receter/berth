@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/receter/berth/guides"
 	"github.com/receter/berth/internal/api"
 	"github.com/receter/berth/internal/client"
 	"github.com/receter/berth/internal/config"
@@ -780,28 +781,40 @@ func cmdRemoteDeploy(args []string) error {
 }
 
 // workflowHelp says how a GitHub workflow uses a remote-deploy key that was
-// just added.
+// just added, with the workflow file filled in for this server.
 func workflowHelp(hostname string) string {
-	address := "<this server>"
+	branch := "<the deployment's branch>"
+	if st, err := client.Call[api.StatusResponse](api.Status, api.Target{Hostname: hostname}); err == nil {
+		branch = st.Branch
+	}
+	address := "<this server's address>"
 	if public := config.PublicAddresses(); len(public) > 0 {
 		address = public[0]
 	}
 	return fmt.Sprintf(`
-To deploy %[1]s from a GitHub workflow, store the private key as the secret
-BERTH_DEPLOY_KEY of its repo, then add this step to a workflow that runs when
-its branch is pushed:
+To deploy %[1]s whenever its branch is pushed, store the private key as the
+secret BERTH_DEPLOY_KEY of its repo, then add this file to the repo as
+.github/workflows/deploy.yml:
 
-      - name: Deploy
-        env:
-          BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
-        run: |
-          install -m 600 /dev/null key
-          echo "$BERTH_DEPLOY_KEY" > key
-          ssh -i key -o StrictHostKeyChecking=accept-new %[2]s@%[3]s
+%[2]s
+
+BERTH_HOST_KEY is this server's public host key, so that the workflow talks
+to this server only. If you reach the server at another address or name than
+%[3]s, put that after "berth-deploy@".
 
 The key deploys %[1]s from the branch it already has, whatever the workflow
 asks for. Agents are told that a workflow deploys it, and leave it alone.
-`, hostname, config.DeployUser, address)
+`, hostname, indent(guides.Workflow(hostname, branch, hostKey(config.SSHHostKey), address)), address)
+}
+
+// hostKey reads the type and the key from a public host key file. A
+// workflow is given both, so that it accepts this server and no other.
+func hostKey(path string) string {
+	data, err := os.ReadFile(path)
+	if fields := strings.Fields(string(data)); err == nil && len(fields) >= 2 && fields[0] == "ssh-ed25519" {
+		return fields[0] + " " + fields[1]
+	}
+	return `<the ssh-ed25519 line that "ssh-keygen -F <address>" prints on your dev machine, without its first word>`
 }
 
 // remoteRun deploys the one deployment of a remote-deploy key and follows

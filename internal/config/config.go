@@ -10,6 +10,9 @@ const (
 	StateDir    = "/var/lib/berth"
 	Socket      = "/run/berth/berth.sock"
 	Binary      = "/usr/local/bin/berth"
+	// SSHHostKey is the server's own public host key. A workflow that
+	// deploys is given it, so that it talks to this server only.
+	SSHHostKey = "/etc/ssh/ssh_host_ed25519_key.pub"
 	// GitUser fetches code and owns the checkouts.
 	GitUser = "berth-git"
 	// McpUser runs the MCP server when an agent connects over SSH. Its home

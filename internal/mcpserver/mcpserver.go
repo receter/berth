@@ -30,7 +30,7 @@ deploy returns at once. Poll status until the deploy has succeeded or failed.
 
 Some deployments are deployed by a workflow, such as a GitHub workflow, whenever their branch is pushed: deployed_by_workflow is true for them. When the user asks to deploy one, do not deploy it. Tell them that pushing to its branch deploys it. deploy starts nothing for such a deployment unless by_hand is true; set that only after the user has said that they want a deploy by hand, for example to apply changed .env values without a push.
 
-If the user wants a workflow to deploy a deployment on every push, call get_guide: the last section of the general guide says how. One step needs sudo on the server, so the user has to run it.
+If the user wants a workflow to deploy a deployment on every push, call get_guide and follow the section "Deploy from a GitHub workflow" of the general guide step by step, with its names and its workflow file as they are. One step needs sudo on the server, so the user has to run it.
 
 Secrets can be set with set_env but never read back, and only under the names that the repo's .env.example lists. The server learns those names when a deploy fetches the code, so deploy first. If the deploy stops because values are missing, ask the user for them, or generate the ones that are random secrets, then deploy again.
 

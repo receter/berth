@@ -37,6 +37,33 @@ func General() string {
 	return string(data)
 }
 
+// Workflow returns the GitHub workflow that deploys one deployment whenever
+// its branch is pushed. The general guide, the README and "berth
+// remote-deploy add" all show this text, so that every project gets the
+// same file. The arguments are validated values or come from the server
+// itself; hostKey is a key type and a key, such as "ssh-ed25519 AAAA...".
+func Workflow(url, branch, hostKey, address string) string {
+	return `name: Deploy
+on:
+  push:
+    branches: ["` + branch + `"]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    concurrency: berth-` + url + `
+    steps:
+      - name: Deploy with Berth
+        env:
+          BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
+          BERTH_HOST_KEY: ` + hostKey + `
+        run: |
+          install -m 600 /dev/null key
+          echo "$BERTH_DEPLOY_KEY" > key
+          echo "* $BERTH_HOST_KEY" > known_hosts
+          ssh -T -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes berth-deploy@` + address + `
+`
+}
+
 // Stacks lists the stacks that have a guide.
 func Stacks() []string {
 	entries, err := files.ReadDir(".")

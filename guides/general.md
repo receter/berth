@@ -103,51 +103,85 @@ Fill in the empty values in `.env` first if the app needs them to start. Then:
 
 ## Deploy from a GitHub workflow
 
-A workflow can deploy a deployment whenever its branch is pushed. It logs in with a remote-deploy key: an SSH key that can deploy this one deployment from the branch it already has, and do nothing else. Set this up once the deployment works.
+A workflow can deploy a deployment whenever its branch is pushed. It logs in with a remote-deploy key: an SSH key that can deploy this one deployment from the branch it already has, and do nothing else.
 
-1. On the dev machine, make a key for this deployment only, without a passphrase:
+Follow these steps as they are written, with the same names and the same file. Every project then has the same setup, and the next person or agent knows where to look.
+
+Before you start:
+
+- The deployment exists and its last deploy succeeded. Take its URL, repo and branch from `list_deployments`. Don't assume the branch is `main`.
+- Tell the user what changes: from then on, every push to that branch goes live by itself. Go on only if they want that.
+
+1. Make a key for this deployment only, without a passphrase, in a new folder outside the repo, so that it cannot be committed:
 
    ```
-   ssh-keygen -t ed25519 -N "" -C "shop.example.com workflow" -f berth_deploy
+   mktemp -d
+   ssh-keygen -t ed25519 -N "" -C "shop.example.com workflow" -f <that folder>/berth_deploy
    ```
 
-2. Store the private key as a secret of the repo:
+2. Store the private key as the secret `BERTH_DEPLOY_KEY` of the repo. Never print it:
 
    ```
-   gh secret set BERTH_DEPLOY_KEY --repo you/shop < berth_deploy
+   gh secret set BERTH_DEPLOY_KEY --repo you/shop < <that folder>/berth_deploy
    ```
 
-3. Ask the user to allow the public key on the server. No tool can do this, because it needs sudo there:
+3. Give the user this command, with the URL and the whole line of `berth_deploy.pub` filled in, and ask them to run it on the server. No tool can do this, because it needs sudo there:
 
    ```
    sudo berth remote-deploy add shop.example.com 'ssh-ed25519 AAAA... shop.example.com workflow'
    ```
 
-4. Delete `berth_deploy` and `berth_deploy.pub`. Never commit them.
+   Wait until they have run it. Then call `status`: `deployed_by_workflow` must be true. Don't go on before it is.
 
-5. Commit `.github/workflows/deploy.yml`. The address after `berth-deploy@` is the server's, the same one the MCP connection uses after `berth-mcp@`. Ask the user if you don't know it.
+4. Delete the folder with both halves of the key. GitHub and the server have what they need.
+
+5. Get the server's host key from the dev machine, which already trusts the server through the MCP connection. Use the address of that connection, the part after `berth-mcp@`:
+
+   ```
+   ssh-keygen -F 203.0.113.10
+   ```
+
+   Take the line with `ssh-ed25519` and keep its last two words: `ssh-ed25519` and the key. If there is no such line, ask the user for the `BERTH_HOST_KEY` line that the command in step 3 printed on the server.
+
+6. Add `.github/workflows/deploy.yml` with the branch, the URL, the host key and the address filled in. Change nothing else:
 
    ```yaml
    name: Deploy
    on:
      push:
-       branches: [main]
-   concurrency: deploy
+       branches: ["main"]
    jobs:
      deploy:
        runs-on: ubuntu-latest
+       concurrency: berth-shop.example.com
        steps:
          - name: Deploy with Berth
            env:
              BERTH_DEPLOY_KEY: ${{ secrets.BERTH_DEPLOY_KEY }}
+             BERTH_HOST_KEY: ssh-ed25519 AAAA...
            run: |
              install -m 600 /dev/null key
              echo "$BERTH_DEPLOY_KEY" > key
-             ssh -i key -o StrictHostKeyChecking=accept-new berth-deploy@203.0.113.10
+             echo "* $BERTH_HOST_KEY" > known_hosts
+             ssh -T -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes berth-deploy@203.0.113.10
    ```
 
-- `branches` must name the deployment's branch. The key deploys that branch, whatever the workflow asks for.
-- The step prints the steps of the deploy and fails if the deploy fails. The deploy log stays on the server; `status` returns its last lines.
-- `concurrency` makes runs wait for each other. Berth refuses a deploy while another one is running for the same deployment.
-- To run tests first, put them in a job that this one `needs`.
-- From then on `deployed_by_workflow` is true for the deployment. Leave its deploys to the workflow: `deploy` starts nothing for it unless `by_hand` is true.
+7. Commit the file and push it to the deployment's branch. That push starts the first run. Watch it with `gh run watch`, then call `status` and check that `running_commit` is the commit you pushed. Tell the user the result.
+
+Why the workflow looks like this:
+
+- **`branches`** names the deployment's branch. The key deploys that branch, whatever the workflow asks for, so a different branch here would only start deploys at the wrong time.
+- **`concurrency`** makes runs for this deployment wait for each other. Berth refuses a deploy while another one is running for the same deployment, so two quick pushes would otherwise fail the second run.
+- **`BERTH_HOST_KEY`** is the server's public host key. A new runner knows no host keys, so without this line it would trust whatever answers at that address. It is not a secret and belongs in the file. The `*` makes it apply whatever address the server is reached at.
+- **No checkout step.** Berth fetches the code itself. The workflow only tells it to.
+- **The deploy log is not printed**, because the workflow logs of a public repo are public. The run shows the steps and fails if the deploy fails. `status` returns the last lines of the log.
+
+Variations:
+
+- **The repo already has a workflow that tests pushes to this branch.** Add the `deploy` job to that workflow instead of a new file, with `needs:` naming the test job. If that workflow also runs for other branches or for pull requests, give the job `if: github.event_name == 'push' && github.ref == 'refs/heads/main'`, with the deployment's branch.
+- **A second deployment of the same repo**, such as one of a `dev` branch, gets a key, a secret and a file of its own, with its branch in the names: `BERTH_DEPLOY_KEY_DEV` and `deploy-dev.yml`.
+
+Afterwards:
+
+- `deployed_by_workflow` is true for the deployment. Leave its deploys to the workflow: `deploy` starts nothing for it unless `by_hand` is true.
+- If the server is rebuilt, the runs fail with "Host key verification failed". Repeat the steps then: the new server has another host key, and has lost the remote-deploy key.

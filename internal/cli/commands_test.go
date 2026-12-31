@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,5 +89,24 @@ func TestFindAndOfRepo(t *testing.T) {
 	}
 	if find(all, "b.example.com") == nil || find(all, "x.example.com") != nil {
 		t.Error("find is wrong")
+	}
+}
+
+// A workflow is given the server's host key, so that it accepts this
+// server and no other. Only the type and the key go into the file.
+func TestHostKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ssh_host_ed25519_key.pub")
+	os.WriteFile(path, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBJnVhiliU root@server\n"), 0o644)
+	if got := hostKey(path); got != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBJnVhiliU" {
+		t.Errorf("hostKey = %q", got)
+	}
+	// Without the key, the workflow says where to get it, and is not valid
+	// until someone has.
+	os.WriteFile(path, []byte("ssh-rsa AAAAB3NzaC1yc2E root@server\n"), 0o644)
+	for _, p := range []string{path, filepath.Join(dir, "missing")} {
+		if got := hostKey(p); !strings.HasPrefix(got, "<") || !strings.Contains(got, "ssh-keygen -F") {
+			t.Errorf("hostKey(%s) = %q", p, got)
+		}
 	}
 }

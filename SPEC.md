@@ -203,7 +203,8 @@ A workflow deploys a deployment by logging in over SSH as `berth-deploy`, with a
 - The key starts one fixed command, whatever the workflow asks for: a deploy of that deployment from the branch it already has. The workflow passes nothing in, so it cannot choose a repo, a branch or a URL.
 - The connection prints each step and the result, and ends with an error if the deploy fails. It never prints the deploy log, because workflow logs of a public repo are public. The log stays on the server.
 - One key serves one deployment. Removing a deployment removes its keys.
-- The workflow does not check the server’s host key; the README says how to add that check by hand.
+- The workflow checks the server’s host key, which is written in the workflow file: it is public. `berth remote-deploy add` prints the whole file, with the host key and the deployment’s branch filled in.
+- The guide, the README and that command show the same workflow file, so that every project gets the same one. A test keeps them identical.
 
 ### Over MCP
 
@@ -213,7 +214,7 @@ Secrets come after the first `deploy` call. That deploy fetches the code and, if
 
 `deploy` returns immediately because a build can outlast an MCP request. The agent then polls `status` until the deploy succeeds or fails.
 
-A deployment with a remote-deploy key is shown to the agent as deployed by a workflow. Asked to deploy it, the agent tells the user that a push deploys it. The `deploy` tool starts nothing for such a deployment unless it is called with `by_hand`, which the agent sets only after the user has asked for a deploy by hand. The general guide tells the agent how to set up a workflow; the one step on the server needs sudo, so the user runs it.
+A deployment with a remote-deploy key is shown to the agent as deployed by a workflow. Asked to deploy it, the agent tells the user that a push deploys it. The `deploy` tool starts nothing for such a deployment unless it is called with `by_hand`, which the agent sets only after the user has asked for a deploy by hand. The general guide tells the agent how to set up a workflow, step by step and with fixed names; the one step on the server needs sudo, so the user runs it.
 
 ### Input rules
 

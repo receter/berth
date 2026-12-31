@@ -20,10 +20,37 @@ func TestStacks(t *testing.T) {
 		t.Error("the general guide does not explain the repo rules")
 	}
 	// An agent that is asked for deploys from a workflow finds the steps here.
-	for _, want := range []string{"## Deploy from a GitHub workflow", "sudo berth remote-deploy add", "berth-deploy@", "deployed_by_workflow"} {
+	for _, want := range []string{"## Deploy from a GitHub workflow", "sudo berth remote-deploy add", "deployed_by_workflow", "ssh-keygen -F"} {
 		if !strings.Contains(General(), want) {
 			t.Errorf("the general guide does not mention %q", want)
 		}
+	}
+}
+
+// Every project should get the same workflow file. The guide and the README
+// show the one that "berth remote-deploy add" prints, with example values.
+func TestWorkflowIsTheSameEverywhere(t *testing.T) {
+	workflow := Workflow("shop.example.com", "main", "ssh-ed25519 AAAA...", "203.0.113.10")
+	// In both files the workflow is a code block inside a numbered step.
+	indented := "   " + strings.ReplaceAll(strings.TrimRight(workflow, "\n"), "\n", "\n   ")
+	if !strings.Contains(General(), indented) {
+		t.Errorf("the general guide does not show this workflow:\n%s", workflow)
+	}
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), indented) {
+		t.Errorf("the README does not show this workflow:\n%s", workflow)
+	}
+	// The server is checked against its host key, and nothing else is trusted.
+	for _, want := range []string{"StrictHostKeyChecking=yes", `echo "* $BERTH_HOST_KEY" > known_hosts`, `branches: ["main"]`, "concurrency: berth-shop.example.com"} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("the workflow lacks %q", want)
+		}
+	}
+	if strings.Contains(workflow, "accept-new") {
+		t.Error("the workflow trusts whatever host key it is shown")
 	}
 }
 
