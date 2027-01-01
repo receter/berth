@@ -419,21 +419,24 @@ The deployment's URL comes first, then the hostname that will redirect to it. Po
 
 ## Bring existing data
 
-To move a file from an older setup, such as an SQLite database, into the volume of a deployment, deploy once first, so that the volume exists. Copy the file to the server, then run this in the checkout:
+To move a file from an older setup, such as an SQLite database, into the volume of a deployment, deploy once first, so that the volume exists. Copy the file to your home folder on the server, then run this there:
 
 ```
-cd /srv/berth/shop.example.com/repo
-sudo docker compose stop
-sudo docker compose cp ~/app.db app:/app/data/app.db
-sudo docker compose run --rm --no-deps --user root --entrypoint chown app --reference=/app/data /app/data/app.db
-sudo docker compose start
+dir=/srv/berth/shop.example.com/repo
+sudo docker compose --project-directory $dir stop
+sudo docker compose --project-directory $dir cp ~/app.db app:/app/data/app.db
+sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint chown app --reference=/app/data /app/data/app.db
+sudo docker compose --project-directory $dir start
 ```
+
+- The first line names the checkout of the deployment. Only root can enter that folder, so the commands point Compose at it instead of changing into it.
 
 - `app` is the name of the service in `compose.yml`, and `/app/data` is where it mounts the volume.
 - The app is stopped first, so that it does not write to the file while it is replaced. Expect downtime.
-- The copy overwrites a file of the same name. An SQLite database can have files ending in `-wal` and `-shm` beside it. Copy them as well if the old setup has them. Otherwise delete the ones that the new app has created, while the app is stopped: `sudo docker compose run --rm --no-deps --user root --entrypoint rm app -f /app/data/app.db-wal /app/data/app.db-shm`
-- The fourth line gives the file to the user that owns the data folder, which is the user the app runs as. Without it, the app often cannot write, and SQLite reports a "readonly database".
+- The copy overwrites a file of the same name. An SQLite database can have files ending in `-wal` and `-shm` beside it. Copy them as well if the old setup has them. Otherwise delete the ones that the new app has created, while the app is stopped: `sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint rm app -f /app/data/app.db-wal /app/data/app.db-shm`
+- The `chown` line gives the file to the user that owns the data folder, which is the user the app runs as. Without it, the app often cannot write, and SQLite reports a "readonly database".
 - A folder is copied the same way, with `chown -R` in place of `chown`.
+- An agent that is connected to Berth knows these steps from its guide and can prepare the commands for a project. It cannot run them, because they need sudo on the server.
 
 ## Commands
 

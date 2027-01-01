@@ -229,6 +229,8 @@ Secrets come after the first `deploy` call. That deploy fetches the code and, if
 
 A deployment with a remote-deploy key is shown to the agent as deployed by a workflow. Asked to deploy it, the agent tells the user that a push deploys it. The `deploy` tool starts nothing for such a deployment unless it is called with `by_hand`, which the agent sets only after the user has asked for a deploy by hand. The general guide tells the agent how to set up a workflow, step by step and with fixed names; the one step on the server needs sudo, so the user runs it.
 
+The general guide also tells the agent how to bring data from an old server into a deployment’s volume. Those commands need sudo on the server too, so the agent prepares them and the user runs them. The README shows the same commands, and a test keeps them identical.
+
 ### Input rules
 
 - **Repo:** `owner/name` on GitHub.
@@ -375,6 +377,7 @@ Version 1 is done when all of these pass:
 - [x] Without working DNS or with port 80 closed, the app runs, no certificate is requested, and deploying again after the fix makes the site live
 - [x] Removing a deployment warns first, then deletes its containers, data and certificate
 - [x] Without a terminal, a missing or unknown URL is refused
-- [ ] A second hostname redirects to a deployment over HTTP and HTTPS, and a hostname without DNS is refused with the site unchanged
+- [x] A second hostname redirects to a deployment over HTTP and HTTPS, with both names in one certificate
+- [ ] A redirect for a hostname without DNS is refused, and the site stays as it was
 - [ ] The npm package runs `berth check .` on macOS and Linux
 - [x] Following only the README takes a clean server to a first live project

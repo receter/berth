@@ -32,6 +32,8 @@ Some deployments are deployed by a workflow, such as a GitHub workflow, whenever
 
 If the user wants a workflow to deploy a deployment on every push, call get_guide and follow the section "Deploy from a GitHub workflow" of the general guide step by step, with its names and its workflow file as they are. One step needs sudo on the server, so the user has to run it.
 
+If the user wants to bring data from an old server into a deployment, such as a database, call get_guide and follow the section "Bring data from an old server" of the general guide. Its commands need sudo on the server, so prepare them for the user to run.
+
 Secrets can be set with set_env but never read back, and only under the names that the repo's .env.example lists. The server learns those names when a deploy fetches the code, so deploy first. If the deploy stops because values are missing, ask the user for them, or generate the ones that are random secrets, then deploy again.
 
 If a project has no Docker files yet, call get_guide and write them on the dev machine before the first deploy. Run "npx @receter/berth check ." there before pushing; every deploy runs the same rules again.

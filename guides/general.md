@@ -101,6 +101,43 @@ Fill in the empty values in `.env` first if the app needs them to start. Then:
 3. Call `deploy`, then `status` until the deploy has succeeded or failed. The first deploy fetches the code. If names from `.env.example` have no value yet, it stops and lists them.
 4. Set those values with `set_env`, then deploy again.
 
+## Bring data from an old server
+
+Use this when the user moves a project to Berth and wants its data, such as an SQLite database or uploaded files, in the new deployment. You cannot do the steps on the Berth server yourself: they need sudo there, so prepare the commands and let the user run them.
+
+Before you start:
+
+- Deploy the project once, and check with `status` that it is up. The volume exists only after the first deploy.
+- Read `compose.yml` for the name of the service and the folder where it mounts the volume. Below they are `app` and `/app/data`.
+- Find out which files the old setup keeps and where. Ask the user if the repo does not say.
+- Tell the user that the new site is down while the data is copied, and that the copy replaces what the new app has stored so far.
+
+Then:
+
+1. On the old server, stop the old app, so that its files no longer change. An SQLite database that is still open can have files ending in `-wal` and `-shm` beside it. They belong to it and move with it.
+2. Copy the files to the user's home folder on the Berth server, for example with `scp`. If you have no SSH access to either server, give the user the command.
+3. Give the user these commands for the Berth server, with the URL, the service, the file and the folder filled in:
+
+   ```
+   dir=/srv/berth/shop.example.com/repo
+   sudo docker compose --project-directory $dir stop
+   sudo docker compose --project-directory $dir cp ~/app.db app:/app/data/app.db
+   sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint chown app --reference=/app/data /app/data/app.db
+   sudo docker compose --project-directory $dir start
+   ```
+
+4. Wait until the user has run them, then check with `status` that the app is up, and with `logs` that it reads the data. Ask the user to look at the site.
+5. Tell the user to delete the copies in the home folder, and to keep the old server's data until the new site has been checked.
+
+About the commands:
+
+- Only root can enter a deployment's folder, so `cd` there fails for the user. `--project-directory` points Compose at it instead.
+- The app is stopped while its file is replaced, so that it cannot write to it.
+- `docker compose cp` keeps the owner that the file has on the server. The `chown` line gives it to the owner of the data folder, which is the user the app runs as. Without it the app often cannot write, and SQLite reports a "readonly database".
+- For a folder, use `chown -R`. For several files, repeat the `cp` and `chown` lines.
+- If the old database has no `-wal` and `-shm` files, delete the ones that the new app has created, before the `start` line: `sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint rm app -f /app/data/app.db-wal /app/data/app.db-shm`
+- Never suggest `docker compose down -v`. It deletes the volume.
+
 ## Deploy from a GitHub workflow
 
 A workflow can deploy a deployment whenever its branch is pushed. It logs in with a remote-deploy key: an SSH key that can deploy this one deployment from the branch it already has, and do nothing else.

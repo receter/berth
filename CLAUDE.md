@@ -82,6 +82,7 @@ The worker runs as root, so these are not optional:
 | A numbered list, not an arrow-key menu | No raw terminal handling, and still no default that Enter could pick by habit. |
 | No update while a deploy is running | Restarting the worker stops a deploy halfway, and a workflow can start one at any time. `berth setup` checks first and ends with exit code 3; `install.sh` then puts the previous binary back without running its setup, which would restart the worker after all. Decided 2026-12-31. |
 | No `berth update` command, and no check for new versions | The one-line install command already updates. A command would repeat the installer in Go or start a shell pipeline as root, and a version check would add a network call to `berth version`. Decided 2026-12-31. |
+| The commands for bringing data in are the same in the README and the guide | An agent prepares them for the user, who runs them with sudo. A test keeps the two copies identical. They use `--project-directory`, because only root can enter a deployment's folder. Decided 2026-12-31. |
 | No rollback | Accepted for version 1. Revert in git and deploy again. |
 | No backups in Berth | Daily server backups already exist. |
 
@@ -113,8 +114,8 @@ Done by hand over SSH; there is no `adopt` command. Expect downtime.
 1. Stop the old app and copy its data somewhere safe. For SQLite, include the `-wal` and `-shm` files if they exist.
 2. Remove the old nginx config, reload nginx, then remove the old certificate with `certbot delete --cert-name <hostname>`. Its renewal settings belong to the old setup.
 3. Create and deploy the project with Berth.
-4. In `/srv/berth/<hostname>/repo`, run `sudo docker compose stop`.
+4. Stop the new app with `sudo docker compose --project-directory /srv/berth/<hostname>/repo stop`. Only root can enter that folder, so `cd` there fails.
 5. Delete the new, empty database files, including `-wal` and `-shm`, then copy the old ones into the `data` volume. The README has the commands, under "Bring existing data".
 6. Set the owner to the user the container runs as. Otherwise SQLite often fails with a "readonly database" error.
-7. Run `sudo docker compose start` and check the site.
+7. Start the app again in the same way, with `start`, and check the site.
 8. Delete the old folder and volumes only once everything works. `docker compose down -v` deletes data, so don't use it before then.

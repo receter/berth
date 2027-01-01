@@ -27,6 +27,34 @@ func TestStacks(t *testing.T) {
 	}
 }
 
+// The user runs these commands as root, from the README or as an agent
+// prepared them from the guide. Both must show the same ones.
+func TestDataCommandsAreTheSameEverywhere(t *testing.T) {
+	commands := []string{
+		"dir=/srv/berth/shop.example.com/repo",
+		"sudo docker compose --project-directory $dir stop",
+		"sudo docker compose --project-directory $dir cp ~/app.db app:/app/data/app.db",
+		"sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint chown app --reference=/app/data /app/data/app.db",
+		"sudo docker compose --project-directory $dir start",
+		"sudo docker compose --project-directory $dir run --rm --no-deps --user root --entrypoint rm app -f /app/data/app.db-wal /app/data/app.db-shm",
+	}
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"README.md": string(readme), "the general guide": General()} {
+		for _, c := range commands {
+			if !strings.Contains(text, c) {
+				t.Errorf("%s lacks the command %q", name, c)
+			}
+		}
+		// Only root can enter a deployment's folder.
+		if strings.Contains(text, "cd /srv/berth") {
+			t.Errorf("%s changes into a deployment's folder, which only root can do", name)
+		}
+	}
+}
+
 // Every project should get the same workflow file. The guide and the README
 // show the one that "berth remote-deploy add" prints, with example values.
 func TestWorkflowIsTheSameEverywhere(t *testing.T) {
