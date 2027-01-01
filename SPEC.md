@@ -211,7 +211,7 @@ A workflow deploys a deployment by logging in over SSH as `berth-deploy`, with a
 
 A deployment has one URL. Other hostnames can redirect to it, so that `example.com` leads to `www.example.com`, or an old domain to a new one. The app is never served at a second hostname.
 
-`berth redirect add <url> <hostname>` adds one, `berth redirect remove <url> <hostname>` takes one away, and `berth redirect` lists them. The deployment’s URL comes first, then the hostname that redirects to it. A `www` hostname is treated like any other.
+`berth redirect add <url> <hostname>` adds one, `berth redirect remove <url> <hostname>` takes one away, and `berth redirect` lists them. `berth list` shows them under their deployment, so it lists every URL the server answers for. The deployment’s URL comes first, then the hostname that redirects to it. A `www` hostname is treated like any other.
 
 - A redirect answers every request with a 301 to the same path at the deployment’s URL, over HTTPS.
 - A hostname can be the URL of one deployment or a redirect of one deployment, never both and never twice.
@@ -234,7 +234,7 @@ The general guide also tells the agent how to bring data from an old server into
 ### Input rules
 
 - **Repo:** `owner/name` on GitHub.
-- **URL:** a full hostname of lowercase letters, digits, hyphens and dots, not used by another deployment, as its URL or as a redirect. A redirect follows the same rules. Underscores are refused because Let’s Encrypt does not issue certificates for them; Berth suggests a hyphen instead.
+- **URL:** a full hostname of lowercase letters, digits, hyphens and dots, not used by another deployment, as its URL or as a redirect. At most 46 characters, because nginx with Ubuntu’s settings takes no longer hostnames. A redirect follows the same rules. Underscores are refused because Let’s Encrypt does not issue certificates for them; Berth suggests a hyphen instead.
 - **Branch:** must exist in the repo. It is saved with the deployment and not asked again.
 
 ## How it works
@@ -280,7 +280,7 @@ Certbot’s timer renews certificates and reloads nginx afterwards. Berth keeps 
 
 ### Remove a deployment
 
-`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, its remote-deploy keys, its redirects, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. The deploy key on GitHub stays, and can be deleted there.
+`berth remove` deletes everything that belongs to a deployment: its containers and images, its volumes with their data, `.env`, the checkout, the deploy key, its remote-deploy keys, its redirects, the site config and the certificate. It first lists what will be lost and asks for the URL to be typed in. Berth does not touch GitHub, so a deploy key that is still listed there stays until someone deletes it.
 
 ### Server restart
 

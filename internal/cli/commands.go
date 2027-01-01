@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -642,14 +643,25 @@ func cmdList(args []string) error {
 		fmt.Println("No deployments yet. Add one with \"sudo berth deploy <owner/repo>\".")
 		return nil
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	return printList(os.Stdout, r.Deployments)
+}
+
+// printList writes every URL this server answers for: each deployment, and
+// under it the hostnames that redirect to it.
+func printList(out io.Writer, deployments []api.Deployment) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "URL\tREPO\tBRANCH\tCOMMIT\tAPP\tLAST DEPLOY")
-	for _, d := range r.Deployments {
+	for _, d := range deployments {
 		commit := short(d.LiveCommit)
 		if commit == "" {
 			commit = "-"
 		}
 		fmt.Fprintf(w, "https://%s\t%s\t%s\t%s\t%s\t%s\n", d.Hostname, d.Repo, d.Branch, commit, d.Health, lastDeployed(d))
+		for _, r := range d.Redirects {
+			// The text is not a cell of the table, so it does not widen
+			// the REPO column.
+			fmt.Fprintf(w, "https://%s\tredirects to %s\n", r, d.Hostname)
+		}
 	}
 	return w.Flush()
 }
@@ -678,7 +690,7 @@ None of this can be brought back. Type the URL to confirm: `, d.Hostname, redire
 	if _, err := client.Call[struct{}](api.Remove, api.Target{Hostname: d.Hostname}); err != nil {
 		return err
 	}
-	fmt.Printf("Removed %s and its data.\nIts deploy key is still listed at %s and can be deleted there.\n", d.Hostname, d.KeysURL)
+	fmt.Printf("Removed %s and its data.\nIf its deploy key is still listed at %s, it can be deleted there.\n", d.Hostname, d.KeysURL)
 	return nil
 }
 

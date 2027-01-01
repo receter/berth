@@ -83,6 +83,7 @@ The worker runs as root, so these are not optional:
 | No update while a deploy is running | Restarting the worker stops a deploy halfway, and a workflow can start one at any time. `berth setup` checks first and ends with exit code 3; `install.sh` then puts the previous binary back without running its setup, which would restart the worker after all. Decided 2026-12-31. |
 | No `berth update` command, and no check for new versions | The one-line install command already updates. A command would repeat the installer in Go or start a shell pipeline as root, and a version check would add a network call to `berth version`. Decided 2026-12-31. |
 | The commands for bringing data in are the same in the README and the guide | An agent prepares them for the user, who runs them with sudo. A test keeps the two copies identical. They use `--project-directory`, because only root can enter a deployment's folder. Decided 2026-12-31. |
+| Hostnames of at most 46 characters | nginx keeps site names in a table whose entries hold 46 characters at Ubuntu's default size; one longer name fails `nginx -t` once a second site exists. Measured with nginx 1.24 and confirmed on a server with a hostname of 51. Raising `server_names_hash_bucket_size` in `berth.conf` would lift the limit, but it is an error if any other file sets it too. Decided 2027-01-01. |
 | No rollback | Accepted for version 1. Revert in git and deploy again. |
 | No backups in Berth | Daily server backups already exist. |
 

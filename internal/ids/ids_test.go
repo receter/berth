@@ -18,8 +18,10 @@ func TestParseHostname(t *testing.T) {
 		"127.0.0.1", "10.0.0.1.5", "app.example.com;", "$(id).example.com",
 		"../etc", "app/../x.example.com",
 		strings.Repeat("a", 64) + ".example.com",
-		strings.Repeat("abcdefgh.", 30) + "com", // longer than 253
+		strings.Repeat("abcdefgh.", 30) + "com",  // longer than 253
+		strings.Repeat("a", 35) + ".example.com", // 47 characters
 	}
+	good = append(good, strings.Repeat("a", 34)+".example.com") // 46 characters
 	for _, s := range good {
 		if h, err := ParseHostname(s); err != nil || h.String() != s {
 			t.Errorf("ParseHostname(%q) = %q, %v", s, h, err)
@@ -29,6 +31,13 @@ func TestParseHostname(t *testing.T) {
 		if h, err := ParseHostname(s); err == nil || h.String() != "" {
 			t.Errorf("ParseHostname(%q) = %q, %v; want an error", s, h, err)
 		}
+	}
+}
+
+func TestHostnameTooLongForNginx(t *testing.T) {
+	_, err := ParseHostname(strings.Repeat("a", 39) + ".example.com")
+	if err == nil || !strings.Contains(err.Error(), "51 characters") || !strings.Contains(err.Error(), "at most 46") {
+		t.Errorf("a hostname of 51 characters: %v; want the length and the limit", err)
 	}
 }
 
@@ -98,7 +107,7 @@ func TestProject(t *testing.T) {
 		t.Errorf("ProjectFor(2) = %q", got)
 	}
 	// Whatever a hostname produces is a name Compose accepts.
-	long, err := ParseHostname(strings.Repeat("abcdefgh.", 26) + "example.com")
+	long, err := ParseHostname(strings.Repeat("abcdefgh.", 3) + "abcdefg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

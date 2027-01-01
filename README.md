@@ -446,7 +446,7 @@ On the server, with `sudo`:
 | --- | --- |
 | `berth deploy <owner/repo>` | Adds a deployment, or updates one after asking which |
 | `berth deploy <url>` | Updates the deployment at that URL |
-| `berth list` | All deployments, with branch, commit and health |
+| `berth list` | All deployments, with branch, commit and health, and the hostnames that redirect to them |
 | `berth status <target>` | The last deploy, health, and which `.env` names are set |
 | `berth logs <target>` | The last 200 lines of app output |
 | `berth env <target> [...]` | Shows or sets [secrets](#secrets) |
@@ -477,7 +477,7 @@ Anywhere, including the dev machine through `npx @receter/berth`:
 sudo berth remove shop-dev.example.com
 ```
 
-This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site, the certificate, its redirects and its remote-deploy keys. Berth lists that and asks you to type the URL before it does anything. The deploy key stays listed on GitHub and can be deleted there.
+This deletes everything that belongs to the URL: its containers and images, its volumes with all data, its `.env`, the checkout, the site, the certificate, its redirects and its remote-deploy keys. Berth lists that and asks you to type the URL before it does anything. Berth does not touch GitHub: if the deploy key is still listed in the repo's settings there, delete it there.
 
 ## Update Berth
 
@@ -603,6 +603,7 @@ sudo rm /etc/nginx/sites-enabled/default && sudo berth setup
 
 - **No rollback.** Revert in git and deploy again.
 - **No backups.** Berth relies on the server's own backups.
+- **Hostnames of up to 46 characters.** nginx as Ubuntu installs it takes no longer ones.
 - **One URL per app.** Other hostnames can redirect to it, but an app is not served at two.
 - **One server.** There is no clustering and no zero-downtime deploy.
 - **GitHub only**, and Ubuntu only.

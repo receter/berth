@@ -26,14 +26,30 @@ type Hostname struct{ s string }
 
 var labelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
+// MaxHostname is the longest hostname Berth accepts. nginx keeps the names
+// of its sites in a table whose entries hold 46 characters at the default
+// size, which is the one Ubuntu ships. One longer name makes "nginx -t" fail
+// as soon as a second site exists. Measured with nginx 1.24 on Ubuntu 24.04.
+const MaxHostname = 46
+
 func ParseHostname(s string) (Hostname, error) {
 	bad := errors.New(`invalid URL: give the full lowercase hostname, such as "app.example.com"`)
 	if len(s) > 253 {
 		return Hostname{}, bad
 	}
+	if len(s) > MaxHostname {
+		if _, err := parseHostname(s, bad); err != nil {
+			return Hostname{}, err
+		}
+		return Hostname{}, fmt.Errorf("invalid URL: the hostname has %d characters, and nginx takes at most %d; use a shorter one", len(s), MaxHostname)
+	}
+	return parseHostname(s, bad)
+}
+
+func parseHostname(s string, bad error) (Hostname, error) {
 	if strings.Contains(s, "_") {
 		// The most likely mistake, so say what to do about it.
-		if fixed, err := ParseHostname(strings.ReplaceAll(s, "_", "-")); err == nil {
+		if fixed, err := parseHostname(strings.ReplaceAll(s, "_", "-"), bad); err == nil {
 			return Hostname{}, fmt.Errorf("invalid URL: Let's Encrypt does not issue certificates for names with an underscore; use %q instead", fixed)
 		}
 		return Hostname{}, bad

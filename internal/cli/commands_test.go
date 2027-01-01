@@ -110,3 +110,29 @@ func TestHostKey(t *testing.T) {
 		}
 	}
 }
+
+func TestListShowsRedirects(t *testing.T) {
+	var out strings.Builder
+	err := printList(&out, []api.Deployment{
+		{Hostname: "shop.example.com", Repo: "you/shop", Branch: "main", Health: api.HealthNotDeployed},
+		{Hostname: "www.example.com", Repo: "you/site", Branch: "main", LiveCommit: "0123456789abcdef", Health: api.HealthUp,
+			Redirects: []string{"example.com", "old.example.org"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("\n" + out.String())
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("%d lines, want 5:\n%s", len(lines), out.String())
+	}
+	for i, want := range map[int]string{3: "redirects to www.example.com", 4: "redirects to www.example.com"} {
+		if !strings.HasPrefix(lines[i], "https://") || !strings.HasSuffix(lines[i], want) {
+			t.Errorf("line %d = %q", i+1, lines[i])
+		}
+	}
+	// A redirect's text must not push the other columns apart.
+	if !strings.Contains(lines[1], "you/shop  main") {
+		t.Errorf("the columns were widened: %q", lines[1])
+	}
+}
